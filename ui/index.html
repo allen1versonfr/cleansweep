@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>CleanSweep</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <img src="icon.png" alt="" width="28" height="28">
+    <span>CleanSweep</span>
+  </div>
+  <form class="folder" id="folder-form">
+    <label class="sr-only" for="folder">Folder that holds your subfolders</label>
+    <input id="folder" type="text" spellcheck="false" autocomplete="off"
+           placeholder="Folder that holds your subfolders, e.g. D:\Photos">
+    <button type="button" class="btn" id="browse">Choose folder…</button>
+    <button type="submit" class="btn primary" id="scan">Scan</button>
+  </form>
+</header>
+
+<div class="options" role="group" aria-label="Scan options">
+  <div class="seg" role="radiogroup" aria-label="Mode">
+    <label title="Go through each set of duplicates and choose which copy to keep.">
+      <input type="radio" name="mode" value="review" checked aria-label="Review each set"><span>Review each set</span></label>
+    <label title="Moves the extra copies of identical files in one go. Look-alikes are never merged this way.">
+      <input type="radio" name="mode" value="auto" aria-label="Merge identical automatically"><span>Merge identical automatically</span></label>
+  </div>
+  <label class="switch" title="Nothing moves; you only see what would happen. On every time CleanSweep starts.">
+    <input type="checkbox" role="switch" id="dry" checked aria-label="Dry run"><span class="track" aria-hidden="true"></span>Dry run</label>
+  <label class="switch" id="similar-wrap" title="Also find photos that were resized or re-saved, and videos that were re-encoded, trimmed or mirrored. Slower: every photo and video is opened.">
+    <input type="checkbox" role="switch" id="similar" checked aria-label="Find look-alikes"><span class="track" aria-hidden="true"></span>Find look-alikes</label>
+  <label class="switch" title="Check every file, not only photos and videos.">
+    <input type="checkbox" role="switch" id="allfiles" aria-label="All file types"><span class="track" aria-hidden="true"></span>All file types</label>
+</div>
+
+<div class="live-banner" id="live-banner" hidden role="status">
+  Dry run is off: merging moves files into <b>_duplicates</b> inside your folder.
+</div>
+
+<main id="main" tabindex="-1">
+
+  <section class="state" id="v-welcome">
+    <div class="stack" aria-hidden="true"><span></span><span></span></div>
+    <h1>Find the doubles in your photo folders</h1>
+    <p>Choose the folder that holds your subfolders, then Scan. Copies in two subfolders are kept in the older one.
+       Nothing is deleted: extra copies go to a <b>_duplicates</b> folder you can check first.</p>
+    <p class="dim" id="missing-libs" hidden></p>
+  </section>
+
+  <section class="state" id="v-scanning" hidden aria-live="polite">
+    <h1 id="scan-stage">Scanning…</h1>
+    <div class="bar" role="progressbar" aria-labelledby="scan-stage" id="scan-bar"><span></span></div>
+    <p class="dim" id="scan-count"></p>
+  </section>
+
+  <section class="state" id="v-error" hidden role="alert">
+    <h1>Scan didn't finish</h1>
+    <p id="error-text"></p>
+    <p class="dim">Details are saved in the error log: <span id="error-log"></span></p>
+    <button class="btn primary" id="retry">Scan again</button>
+  </section>
+
+  <section class="state" id="v-none" hidden>
+    <div class="stack" aria-hidden="true"><span></span><span></span></div>
+    <h1>No duplicates here</h1>
+    <p id="none-text"></p>
+  </section>
+
+  <section class="review" id="v-review" hidden>
+    <nav class="sets" aria-label="Duplicate sets">
+      <div class="sets-head" id="sets-head"></div>
+      <ol id="set-list"></ol>
+    </nav>
+    <div class="set">
+      <div class="set-head">
+        <div>
+          <h1 id="set-title"></h1>
+          <p id="set-note"></p>
+        </div>
+        <span class="tag" id="set-tag"></span>
+      </div>
+      <div class="cards" id="cards" role="radiogroup" aria-labelledby="set-title"></div>
+      <div class="actions">
+        <button class="btn" id="back">Back</button>
+        <span class="keys dim">1–9 pick · Enter merge · S skip · B back</span>
+        <span class="grow"></span>
+        <button class="btn quiet" id="finish">Finish</button>
+        <button class="btn" id="skip">Skip</button>
+        <button class="btn primary" id="merge">Merge</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="auto" id="v-auto" hidden>
+    <div class="auto-head">
+      <div>
+        <h1 id="auto-title"></h1>
+        <p class="dim" id="auto-note"></p>
+      </div>
+      <button class="btn primary" id="apply-all"></button>
+    </div>
+    <ol class="auto-list" id="auto-list"></ol>
+  </section>
+
+  <section class="state summary" id="v-summary" hidden>
+    <h1 id="sum-title"></h1>
+    <p id="sum-text"></p>
+    <div class="row">
+      <button class="btn primary" id="open-trash" hidden>Open _duplicates folder</button>
+      <button class="btn" id="sum-back">Back to the sets</button>
+      <button class="btn" id="sum-rescan">Scan again</button>
+    </div>
+    <details>
+      <summary>What happened, file by file</summary>
+      <pre id="sum-log"></pre>
+    </details>
+  </section>
+</main>
+
+<div class="toast" id="toast" role="alert" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

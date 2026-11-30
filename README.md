@@ -17,11 +17,13 @@ Windows 10 or 11, 64-bit. Windows may warn that the app is from an unknown publi
 
 ## Use
 
-1. Browse to the folder that holds your subfolders. CleanSweep remembers it for next time.
+1. **Choose folder…** and pick the folder that holds your subfolders, then **Scan**. CleanSweep remembers the folder for next time.
 2. Pick a mode:
-   - **Review each set**: shows every set side by side with previews, the date taken, camera, resolution, video length and size. The suggested keeper is pre-selected; pick another, merge, or skip. Keys: 1–9 pick, Enter merge, S skip, ← back.
-   - **Merge identical files automatically**: lists every set, then moves all identical copies with one button.
-3. **Dry run** is on every time the app starts: nothing moves, you only get a log of what would happen. Untick it when you trust the results.
+   - **Review each set**: every copy in a set is shown as a card with a large preview, the date taken, camera, resolution, video length and size. The suggested keeper is selected; click another card to keep that one instead, then **Merge** or **Skip**. The list on the left shows every set and what you did with it. Keys: 1–9 pick, Enter merge, S skip, B back.
+   - **Merge identical automatically**: lists every set, then moves all identical copies with one button.
+3. **Dry run** is on every time the app starts: nothing moves, you only see what would happen. Switch it off when you trust the results; a red banner shows while it's off.
+
+The app follows Windows' light or dark setting.
 
 ## What counts as a duplicate
 
@@ -64,3 +66,5 @@ Double-click `scripts\build_exe.bat`, or run `python scripts/build.py` in an env
 Every push to `main` runs the tests and builds on GitHub Actions. The build also installs the installer, runs the installed app and uninstalls it. When `version.py` has a version with no release yet, the build publishes one with the installer and the zip. To release, bump `version.py` and add a matching section to `CHANGELOG.md`.
 
 Tests: `python tests/test_core.py`
+
+The screens are `ui/index.html`, `ui/app.css` and `ui/app.js`; their design direction is in `DESIGN.md`. To work on them in a normal browser, run `python scripts/devserver.py` and open `http://localhost:8765/ui/index.html`: the page talks to the real Python code, but the folder picker doesn't open there, so type the path.

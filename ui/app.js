@@ -1,0 +1,392 @@
+// CleanSweep page. Python side: app.py (class Api), reached through window.pywebview.api.
+
+const $ = (id) => document.getElementById(id);
+const api = () => window.pywebview.api;
+const VIEWS = ["welcome", "scanning", "error", "none", "review", "auto", "summary"];
+
+const ui = {
+  info: null,       // from api.init()
+  overview: null,   // from api.overview() after a scan
+  current: 0,       // set shown in review
+  group: null,      // that set's details
+  keep: null,       // path chosen to keep
+  polling: null,
+};
+
+// ---------- helpers ----------
+
+function show(view) {
+  for (const v of VIEWS) $("v-" + v).hidden = v !== view;
+  ui.view = view;
+}
+
+function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v;
+    else if (k === "text") n.textContent = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids) if (kid != null) n.append(kid);
+  return n;
+}
+
+function size(n) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return i === 0 ? `${n} B` : `${n.toFixed(n < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+function date(ts, withTime = true) {
+  if (!ts) return "unknown";
+  const d = new Date(ts * 1000);
+  const p = (x) => String(x).padStart(2, "0");
+  const day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return withTime ? `${day} ${p(d.getHours())}:${p(d.getMinutes())}` : day;
+}
+
+function secs(s) {
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, r = s % 60;
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}` : `${m}:${String(r).padStart(2, "0")}`;
+}
+
+function plural(n, one, many = one + "s") { return `${n} ${n === 1 ? one : many}`; }
+const copies = (n) => plural(n, "copy", "copies");
+
+let toastTimer;
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
+}
+
+function mode() { return document.querySelector("input[name=mode]:checked").value; }
+function dry() { return $("dry").checked; }
+
+// ---------- start ----------
+
+window.addEventListener("pywebviewready", async () => {
+  const info = ui.info = await api().init();
+  $("folder").value = info.folder;
+  document.querySelector(`input[name=mode][value=${info.mode === "auto" ? "auto" : "review"}]`).checked = true;
+  $("allfiles").checked = info.all_files;
+  $("similar").checked = info.similar;
+  $("similar").disabled = !info.can_similar;
+  const missing = [];
+  if (!info.pillow) missing.push("Pillow (photo previews, dates, look-alike photos)");
+  if (!info.opencv) missing.push("OpenCV (video previews, look-alike videos)");
+  if (missing.length) {
+    $("missing-libs").hidden = false;
+    $("missing-libs").textContent = "Not installed, so switched off: " + missing.join("; ") +
+      ". Identical files are still found.";
+  }
+  show("welcome");
+  if (info.selftest) {
+    // Passes only if the page laid out and its image loaded: a missing ui/ file shows up here.
+    const img = document.querySelector(".brand img");
+    if (!img.complete) await new Promise((done) => { img.onload = img.onerror = done; });
+    const loaded = img.naturalWidth > 0;
+    api().selftest_done(loaded && document.querySelector(".brand span").offsetWidth > 0);
+  }
+});
+
+window.addEventListener("error", async (e) => {
+  try {
+    const log = await api().report_error(`${e.message} at ${e.filename}:${e.lineno}`);
+    toast(`Something went wrong. Details were saved to ${log}`);
+  } catch { /* the page is still loading */ }
+});
+
+// ---------- folder and scan ----------
+
+$("browse").addEventListener("click", async () => {
+  const got = await api().pick_folder($("folder").value);
+  if (got) $("folder").value = got;
+});
+
+$("folder-form").addEventListener("submit", (e) => { e.preventDefault(); startScan(); });
+$("retry").addEventListener("click", startScan);
+$("sum-rescan").addEventListener("click", startScan);
+
+async function startScan() {
+  const r = await api().scan($("folder").value.trim(), mode(), $("allfiles").checked, $("similar").checked);
+  if (!r.ok) { toast(r.error); $("folder").focus(); return; }
+  $("toast").hidden = true;
+  await api().set_dry_run(dry());
+  $("scan").disabled = true;
+  $("scan-stage").textContent = "Listing files…";
+  $("scan-count").textContent = "";
+  $("scan-bar").querySelector("span").style.width = "0";
+  show("scanning");
+  clearInterval(ui.polling);
+  ui.polling = setInterval(poll, 150);
+}
+
+async function poll() {
+  const s = await api().status();
+  if (s.state === "scanning") {
+    $("scan-stage").textContent = `${s.stage}…`;
+    const pct = s.total ? Math.round(100 * s.done / s.total) : 0;
+    $("scan-bar").querySelector("span").style.width = pct + "%";
+    $("scan-bar").setAttribute("aria-valuenow", pct);
+    $("scan-count").textContent = s.total ? `${s.done} of ${s.total}` : "";
+    return;
+  }
+  clearInterval(ui.polling);
+  $("scan").disabled = false;
+  if (s.state === "error") {
+    $("error-text").textContent = s.error;
+    $("error-log").textContent = "%LOCALAPPDATA%\\CleanSweep\\error.log";
+    show("error");
+    return;
+  }
+  await loadOverview();
+  if (!ui.overview.sets.length) {
+    $("none-text").textContent = `Checked ${plural(ui.overview.files, "file")} in ${plural(ui.overview.folders, "subfolder")}. ` +
+      "Every photo and video appears only once.";
+    show("none");
+    return;
+  }
+  ui.current = 0;
+  showResults();
+}
+
+async function loadOverview() { ui.overview = await api().overview(); }
+
+function showResults() {
+  if (mode() === "auto") renderAuto(); else openSet(firstOpenSet(ui.current));
+}
+
+function firstOpenSet(from) {
+  const sets = ui.overview.sets;
+  for (let i = from; i < sets.length; i++) if (sets[i].live && !sets[i].result) return i;
+  return Math.min(from, sets.length - 1);
+}
+
+// ---------- options that change results ----------
+
+document.querySelectorAll("input[name=mode]").forEach((r) => r.addEventListener("change", () => {
+  if (ui.overview && ["review", "auto", "summary"].includes(ui.view)) showResults();
+}));
+
+$("dry").addEventListener("change", async () => {
+  $("live-banner").hidden = dry();
+  await api().set_dry_run(dry());
+  if (ui.overview) {
+    await loadOverview();
+    if (["review", "auto"].includes(ui.view)) showResults();
+  }
+  updateMergeButtons();
+});
+
+function updateMergeButtons() {
+  const live = !dry();
+  $("merge").textContent = live ? "Merge" : "Merge (dry run)";
+  $("merge").classList.toggle("danger", live);
+  $("apply-all").classList.toggle("danger", live);
+}
+
+// ---------- review ----------
+
+function renderSetList() {
+  const o = ui.overview;
+  $("sets-head").textContent = `${plural(o.sets.length, "set")} · ${size(o.exact_bytes)} in identical copies`;
+  const list = $("set-list");
+  list.replaceChildren();
+  o.sets.forEach((s) => {
+    const what = `${s.kind === "exact" ? "Identical" : "Look-alike"} ${s.media === "video" ? "videos" : s.media === "image" ? "photos" : "files"} · ${s.first}`;
+    const status = s.result === "merged" ? (dry() ? "Would merge" : "Merged") : s.result === "skipped" ? "Skipped" : !s.live ? "Done" : "";
+    const btn = el("button", { type: "button", "aria-current": s.index === ui.current ? "true" : "false",
+                               onclick: () => openSet(s.index) },
+      el("span", { class: "n", text: `Set ${s.index + 1}` }),
+      el("span", { class: "st" + (s.result === "merged" ? " merged" : ""), text: status }),
+      el("span", { class: "what", text: what }));
+    list.append(el("li", { class: s.live ? "" : "gone" }, btn));
+  });
+  list.querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest" });
+}
+
+async function openSet(i) {
+  ui.current = i;
+  const g = ui.group = await api().group(i);
+  show("review");
+  renderSetList();
+  const live = g.files.length >= 2;
+  $("set-title").textContent = `Set ${i + 1} of ${ui.overview.sets.length}`;
+  $("set-note").textContent = live ? g.note : "Already handled: only one copy is left here.";
+  $("set-tag").textContent = g.kind === "exact" ? "Identical" : "Look-alike: check before merging";
+  $("set-tag").className = "tag" + (g.kind === "similar" ? " similar" : "");
+  ui.keep = g.files.find((f) => f.suggested)?.path;
+
+  const cards = $("cards");
+  cards.replaceChildren();
+  g.files.forEach((f, n) => cards.append(card(f, n)));
+  markKeeper();
+  for (const b of ["merge", "skip"]) $(b).disabled = !live;
+  $("back").disabled = i === 0;
+  updateMergeButtons();
+  cards.scrollTop = 0;
+}
+
+function card(f, n) {
+  const img = el("div", { class: "preview", text: "Loading preview…" });
+  api().thumb(f.path).then((url) => {
+    img.textContent = "";
+    if (url) img.append(el("img", { src: url, alt: `Preview of ${f.name}` }));
+    else img.textContent = f.kind === "video" ? "Video: no preview" : "No preview";
+    if (f.duration) img.append(el("span", { class: "len", text: secs(f.duration) }));
+  });
+
+  const radio = el("input", { type: "radio", name: "keep", value: f.path, "aria-label": `Keep ${f.rel}` });
+  radio.addEventListener("change", () => { ui.keep = f.path; markKeeper(); });
+
+  const facts = el("dl", { class: "facts" });
+  const fact = (k, v, cls) => { facts.append(el("dt", { text: k }), el("dd", { class: cls, text: v })); };
+  fact("Size", size(f.size));
+  if (f.width) fact("Resolution", `${f.width} × ${f.height}${f.bars ? " with black bars" : ""}${f.sharpest ? ", sharpest" : ""}`,
+                    f.sharpest ? "best" : null);
+  if (f.duration) fact("Length", secs(f.duration));
+  fact("Taken", date(f.taken));
+  if (f.camera) fact("Camera", f.camera);
+  fact("Modified", date(f.mtime));
+  fact("Folder age", `oldest item ${date(f.sub_date, false)}`);
+
+  const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+  const c = el("div", { class: "card", "data-path": f.path },
+    img,
+    el("label", { class: "pick" }, radio, `${n + 1}. Keep this`,
+       el("span", { class: "fate", text: "" })),
+    el("div", { class: "path" }, el("span", { class: "sub", text: f.sub }), el("span", { class: "rest", text: "\\" + f.inner })),
+    facts,
+    el("div", { class: "card-actions" },
+      el("button", { type: "button", class: "btn small", text: "Open", onclick: stop(() => api().open_file(f.path)) }),
+      el("button", { type: "button", class: "btn small", text: "Show in folder", onclick: stop(() => api().show_in_folder(f.path)) })));
+  c.addEventListener("click", (e) => { if (e.target === c || img.contains(e.target) || facts.contains(e.target)) radio.click(); });
+  return c;
+}
+
+function markKeeper() {
+  const live = ui.group.files.length >= 2;
+  document.querySelectorAll("#cards .card").forEach((c) => {
+    const keep = c.dataset.path === ui.keep;
+    c.querySelector("input").checked = keep;
+    c.classList.toggle("keep", keep && live);
+    c.classList.toggle("moves", !keep && live);
+    c.querySelector(".fate").textContent = !live ? "" : keep ? "Stays" : "Moves to _duplicates";
+  });
+}
+
+async function merge() {
+  if (!ui.group || ui.group.files.length < 2 || !ui.keep) return;
+  $("merge").disabled = true;
+  const r = await api().merge(ui.current, ui.keep);
+  if (!r.ok) { toast(r.error); $("merge").disabled = false; return; }
+  await loadOverview();
+  next();
+}
+
+async function skip() {
+  if (!ui.group || ui.group.files.length < 2) return;
+  await api().skip(ui.current);
+  await loadOverview();
+  next();
+}
+
+function next() {
+  const sets = ui.overview.sets;
+  for (let i = ui.current + 1; i < sets.length; i++) if (sets[i].live && !sets[i].result) return openSet(i);
+  showSummary();
+}
+
+$("merge").addEventListener("click", merge);
+$("skip").addEventListener("click", skip);
+$("back").addEventListener("click", () => { if (ui.current > 0) openSet(ui.current - 1); });
+$("finish").addEventListener("click", showSummary);
+
+document.addEventListener("keydown", (e) => {
+  if (ui.view !== "review" || e.ctrlKey || e.altKey || e.metaKey) return;
+  const tag = e.target.tagName;
+  if (tag === "INPUT" && e.target.type === "text") return;
+  if (e.key === "Enter" && tag !== "BUTTON") { e.preventDefault(); merge(); }
+  else if (e.key === "s" || e.key === "S") skip();
+  else if (e.key === "b" || e.key === "B") { if (ui.current > 0) openSet(ui.current - 1); }
+  else if (/^[1-9]$/.test(e.key)) {
+    const f = ui.group.files[Number(e.key) - 1];
+    if (f) { ui.keep = f.path; markKeeper(); }
+  }
+});
+
+// ---------- automatic ----------
+
+function renderAuto() {
+  const o = ui.overview;
+  show("auto");
+  const left = o.sets.filter((s) => s.kind === "exact" && s.live && !s.result);
+  $("auto-title").textContent = `${plural(o.exact_copies, "identical copy", "identical copies")} in ${plural(o.exact_sets, "set")}`;
+  $("auto-note").textContent = (o.similar_sets ? `${plural(o.similar_sets, "look-alike set")} are listed too but never merged here: use Review each set for those. ` : "") +
+    `Kept copies are in the oldest subfolder.`;
+  const btn = $("apply-all");
+  btn.textContent = dry() ? "Preview moving them (dry run)" : `Move ${copies(o.exact_copies)} to _duplicates`;
+  btn.disabled = !left.length;
+  updateMergeButtons();
+
+  const list = $("auto-list");
+  list.replaceChildren();
+  o.sets.forEach(async (s) => {
+    const li = el("li");
+    list.append(li);
+    const g = await api().group(s.index);
+    const files = g.files;
+    const head = el("div", { class: "head" },
+      el("span", { class: "tag" + (s.kind === "similar" ? " similar" : ""), text: s.kind === "exact" ? "Identical" : "Look-alike" }),
+      el("span", { class: "dim", text: g.note || "Already handled" }),
+      s.result ? el("span", { class: "done", text: s.result === "merged" ? (dry() ? "Would merge" : "Merged") : "Skipped" }) : null);
+    const ul = el("ul");
+    const decided = g.result && g.result.action === "merged" ? g.result.keep : null;
+    files.forEach((f, n) => {
+      const keep = decided ? f.path === decided : s.kind === "exact" ? n === 0 : f.suggested;
+      const role = s.kind === "exact" ? (keep ? "Keep" : "Move") : (keep ? "Suggested" : "Check");
+      ul.append(el("li", {}, el("span", { class: "role" + (keep ? " keep" : ""), text: role }),
+        el("span", {}, el("b", { text: f.sub }), "\\" + f.inner, el("span", { class: "dim", text: `  ${size(f.size)}` }))));
+    });
+    li.append(head, ul);
+  });
+}
+
+$("apply-all").addEventListener("click", async () => {
+  const o = ui.overview;
+  if (!dry() && !confirm(`Move ${o.exact_copies} identical copies into _duplicates?`)) return;
+  const r = await api().merge_all_exact();
+  if (!r.ok) { toast(r.error); return; }
+  await loadOverview();
+  showSummary();
+});
+
+// ---------- summary ----------
+
+async function showSummary() {
+  const s = await api().summary();
+  show("summary");
+  const moved = copies(s.moved);
+  $("sum-title").textContent = s.dry ? `Would move ${moved}, freeing ${size(s.freed)}` : `Moved ${moved}, freeing ${size(s.freed)}`;
+  const skipped = s.skipped ? ` ${plural(s.skipped, "set")} skipped.` : "";
+  $("sum-text").textContent = s.dry
+    ? `Dry run: nothing was moved. ${plural(s.merged, "set")} merged.${skipped} Switch off Dry run to do it for real.`
+    : s.moved
+      ? `They're in ${s.trash}. Check them, then delete that folder yourself.${skipped}`
+      : `Nothing has been merged yet.${skipped}`;
+  $("open-trash").hidden = s.dry || !s.trash_exists;
+  $("open-trash").onclick = () => api().open_folder(s.trash);
+  $("sum-log").textContent = s.lines.join("\n") || "Nothing done yet.";
+  $("sum-back").hidden = !ui.overview || !ui.overview.sets.length;
+  $("main").focus();
+}
+
+$("sum-back").addEventListener("click", () => {
+  if (mode() === "auto") renderAuto(); else openSet(firstOpenSet(0));
+});

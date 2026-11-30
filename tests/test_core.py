@@ -70,6 +70,31 @@ def main() -> int:
         again = core.scan(root)
         check(not any(core.TRASH_NAME in str(p) for p in again.owner), "_duplicates is never scanned")
 
+        # The session the app's screens drive: dry run, skip, real merge.
+        import time
+        from session import Session
+        s = Session()
+        s.start_scan(root, False, True)
+        for _ in range(600):
+            if s.state != "scanning":
+                break
+            time.sleep(0.05)
+        check(s.state == "done" and s.overview()["sets"], "session scan finishes with sets")
+        first = s.group(0)
+        keep = next(f for f in first["files"] if not f["suggested"])["path"]  # keep a non-suggested copy
+        r = s.merge(0, keep)
+        check(r["dry"] and r["moved"] == len(first["files"]) - 1 and all(Path(f["path"]).exists() for f in first["files"]),
+              "dry-run merge reports moves but moves nothing")
+        s.skip(1)
+        check(s.summary()["skipped"] == 1 and s.overview()["sets"][1]["result"] == "skipped", "skipped sets are recorded")
+        s.dry_run = False
+        r = s.merge(0, keep)
+        gone = [f["path"] for f in first["files"] if f["path"] != keep]
+        check(not r["dry"] and Path(keep).exists() and not any(Path(p).exists() for p in gone),
+              "real merge keeps the chosen copy and moves the rest")
+        check(s.group(0)["files"] and len(s.group(0)["files"]) == 1 and not s.overview()["sets"][0]["live"],
+              "a merged set is no longer open")
+
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     return 1 if failures else 0
 

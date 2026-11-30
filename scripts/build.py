@@ -36,7 +36,8 @@ def main() -> int:
     icon = ROOT / "assets" / "icon.ico"  # absolute: PyInstaller reads relative paths from the spec folder
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--log-level", "WARN",
                     "--onedir", "--windowed", "--name", "CleanSweep", "--icon", str(icon),
-                    "--add-data", f"{icon};.", "--collect-all", "pillow_heif",
+                    "--add-data", f"{ROOT / 'ui'};ui", "--add-data", f"{ROOT / 'assets'};assets",
+                    "--collect-all", "pillow_heif", "--collect-all", "webview", "--hidden-import", "clr",
                     "--distpath", str(DIST), "--workpath", str(ROOT / "build"), "--specpath", str(ROOT / "build"),
                     str(ROOT / "app.py")], cwd=ROOT, check=True)
     exe = DIST / "CleanSweep" / "CleanSweep.exe"
@@ -47,12 +48,15 @@ def main() -> int:
     # The packaged app must open and have everything it needs.
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "selftest.json"
-        subprocess.run([str(exe), "--selftest", str(out)], check=True, timeout=120)
-        got = json.loads(out.read_text(encoding="utf-8"))
+        subprocess.run([str(exe), "--selftest", str(out)], timeout=120)
+        got = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {"error": "no self-test result"}
     print("Self-test:", got)
-    missing = [k for k in ("pillow", "heif", "opencv", "icon") if not got.get(k)]
-    if missing or got.get("version") != ver:
-        print(f"Self-test failed: missing {missing or 'nothing'}, version {got.get('version')}")
+    missing = [k for k in ("pillow", "heif", "opencv", "icon", "ui") if not got.get(k)]
+    if got.get("error") or missing or got.get("version") != ver:
+        print(f"Self-test failed: {got.get('error') or ''} missing {missing or 'nothing'}, version {got.get('version')}")
+        if "too long" in str(got.get("error", "")):
+            print("Windows couldn't load a file because this folder's path is too long. Build from a shorter path, "
+                  "e.g. C:\\src\\cleansweep.")
         return 1
 
     shutil.copy(ROOT / "README.md", DIST / "CleanSweep" / "README.md")

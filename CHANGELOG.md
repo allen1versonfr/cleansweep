@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.1.0] - 2026-11-30
+
+A new look.
+
+- The app is redrawn around the icon's teal, in a native window. It follows Windows' light or dark setting.
+- Review shows every copy as a large preview card. The copy you keep stays bright; the ones that move are dimmed and labelled "Moves to _duplicates".
+- A list of every set sits beside the review, showing which sets are merged, skipped or still open. Click any set to jump to it.
+- With Dry run off, a red banner and a red Merge button make it clear that files really move.
+- The summary can open the _duplicates folder, and lists what happened to each file.
+- Clearer messages for a folder that doesn't exist, a folder with no subfolders, and a library with no duplicates.
+
 ## [1.0.0] - 2026-11-30
 
 First release.
