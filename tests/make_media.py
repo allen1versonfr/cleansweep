@@ -1,0 +1,88 @@
+"""Builds a sample library for the tests: photos with EXIF, copies, look-alikes, near-misses and videos."""
+
+import shutil
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw
+
+
+def photo(seed: int) -> Image.Image:
+    base = np.random.default_rng(seed).integers(0, 255, (12, 16, 3)).astype(np.uint8)
+    return Image.fromarray(base).resize((1600, 1200), Image.BICUBIC)
+
+
+def frames(seed: int, n: int = 60, size=(320, 240)):
+    """A moving scene: a fixed background (same for every seed) with a few objects moving around."""
+    w, h = size
+    bg = cv2.resize(np.random.default_rng(99).integers(40, 200, (6, 8, 3)).astype(np.uint8), (w, h),
+                    interpolation=cv2.INTER_CUBIC)
+    r = np.random.default_rng(seed)
+    objs = [(r.uniform(0, w), r.uniform(0, h), r.uniform(-6, 6), r.uniform(-6, 6), int(r.integers(20, 50)),
+             tuple(int(c) for c in r.integers(0, 255, 3))) for _ in range(4)]
+    for i in range(n):
+        f = bg.copy()
+        for x, y, vx, vy, rad, col in objs:
+            cv2.circle(f, (int((x + vx * i) % w), int((y + vy * i) % h)), rad, col, -1)
+        yield f
+
+
+def write(path: Path, imgs, fps=10, size=None, letterbox=0, mirror=False):
+    imgs = list(imgs)
+    h, w = imgs[0].shape[:2]
+    if size:
+        w, h = size
+    out = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w + 2 * letterbox, h))
+    for f in imgs:
+        f = cv2.resize(f, (w, h)) if size else f
+        if mirror:
+            f = f[:, ::-1]
+        if letterbox:
+            f = cv2.copyMakeBorder(f, 0, 0, letterbox, letterbox, cv2.BORDER_CONSTANT, value=0)
+        out.write(np.ascontiguousarray(f))
+    out.release()
+
+
+def build(root: Path) -> Path:
+    shutil.rmtree(root, ignore_errors=True)
+    old, new = root / "2019 trip", root / "2024 backup"
+    old.mkdir(parents=True)
+    time.sleep(0.1)
+    (new / "nested").mkdir(parents=True)
+
+    a = photo(1)
+    exif = Image.Exif()
+    exif[271], exif[272] = "Canon", "Canon EOS 80D"
+    exif.get_ifd(0x8769)[36867] = "2019:07:04 15:30:00"
+    a.save(old / "beach.jpg", quality=92, exif=exif)
+    shutil.copy2(old / "beach.jpg", old / "beach (1).jpg")                  # identical, same folder
+    shutil.copy2(old / "beach.jpg", new / "nested" / "IMG_0001.jpg")        # identical, other folder
+    a.resize((800, 600), Image.LANCZOS).save(new / "beach_small.jpg", quality=75)  # look-alike
+    for folder, name, text in ((old, "meme1.png", "HELLO WORLD THIS IS A CAPTION"),
+                               (new, "meme2.png", "something else entirely here")):
+        m = photo(7)
+        d = ImageDraw.Draw(m)
+        d.rectangle((0, 1000, 1600, 1200), fill="white")
+        d.text((40, 1040), text, fill="black", font_size=110)
+        m.save(folder / name)                                                # same template: not a match
+    Image.new("RGB", (500, 500), "black").save(old / "blank1.png")
+    Image.new("RGB", (400, 400), "black").save(new / "blank2.png")          # blank: not a match
+
+    clip = list(frames(1))
+    write(old / "clip.mp4", clip)
+    shutil.copy2(old / "clip.mp4", new / "clip.mp4")                        # identical
+    write(new / "clip_small.mp4", clip, size=(160, 120))                    # re-encoded smaller
+    write(new / "clip_letterbox.mp4", clip, letterbox=40)                   # black bars added
+    write(new / "clip_trim.mp4", clip[15:50])                               # trimmed
+    write(new / "clip_mirror.mp4", clip, mirror=True)                       # mirrored
+    write(new / "other_take.mp4", frames(2))                                # same room, different video
+    write(new / "\u00e9t\u00e9 vid\u00e9o.mp4", frames(3))                   # non-ASCII name, no match
+    shutil.copy2(new / "\u00e9t\u00e9 vid\u00e9o.mp4", old / "\u00e9t\u00e9 copy.mp4")
+    return root
+
+
+if __name__ == "__main__":
+    import sys
+    print(build(Path(sys.argv[1])))

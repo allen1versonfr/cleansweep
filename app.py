@@ -1,7 +1,10 @@
-"""cleansweep desktop app. Run: python app.py"""
+"""CleanSweep desktop app. Run: python app.py"""
 
+import json
 import os
 import queue
+import sys
+import traceback
 import subprocess
 import threading
 import time
@@ -10,7 +13,9 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import core
+import videomatch
 from core import TRASH_NAME, VIDEO_EXTS, Group, ScanResult, move_to_trash, scan
+from version import VERSION
 
 try:
     from PIL import Image, ImageOps, ImageTk
@@ -23,6 +28,39 @@ except ImportError:
     cv2 = None
 
 THUMB = 220
+DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "CleanSweep"
+SETTINGS = DATA_DIR / "settings.json"
+ERROR_LOG = DATA_DIR / "error.log"
+
+
+def resource(name: str) -> Path:
+    """A file shipped with the app, both from source and inside the PyInstaller build."""
+    base = getattr(sys, "_MEIPASS", None)
+    return Path(base) / name if base else Path(__file__).parent / "assets" / name
+
+
+def log_error(text: str) -> None:
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with open(ERROR_LOG, "a", encoding="utf-8") as f:
+            f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} CleanSweep {VERSION}\n{text}\n")
+    except OSError:
+        pass
+
+
+def load_settings() -> dict:
+    try:
+        return json.loads(SETTINGS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(data: dict) -> None:
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        SETTINGS.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def human_size(n: float) -> str:
@@ -80,15 +118,22 @@ def load_thumb(path: Path):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("cleansweep")
+        self.title(f"CleanSweep {VERSION}")
         self.geometry("1100x760")
         self.minsize(800, 560)
+        try:
+            self.iconbitmap(default=str(resource("icon.ico")))
+        except tk.TclError:
+            pass
+        self.report_callback_exception = self._on_error
 
-        self.folder = tk.StringVar()
-        self.all_files = tk.BooleanVar(value=False)
-        self.similar = tk.BooleanVar(value=core.Image is not None)
-        self.mode = tk.StringVar(value="review")
-        self.dry_run = tk.BooleanVar(value=True)
+        saved = load_settings()
+        self.can_similar = core.Image is not None or videomatch.available()
+        self.folder = tk.StringVar(value=saved.get("folder", ""))
+        self.all_files = tk.BooleanVar(value=saved.get("all_files", False))
+        self.similar = tk.BooleanVar(value=self.can_similar and saved.get("similar", True))
+        self.mode = tk.StringVar(value=saved.get("mode", "review"))
+        self.dry_run = tk.BooleanVar(value=True)  # always starts on: a real run is a choice made each time
         self.status = tk.StringVar(value="Pick the folder that holds your subfolders, then Scan.")
 
         self.res: ScanResult | None = None
@@ -126,9 +171,9 @@ class App(tk.Tk):
                         value="auto").pack(side="left", padx=(10, 0))
         ttk.Separator(row2, orient="vertical").pack(side="left", fill="y", padx=12)
         ttk.Checkbutton(row2, text="Dry run (move nothing)", variable=self.dry_run).pack(side="left")
-        sim = ttk.Checkbutton(row2, text="Find look-alike photos", variable=self.similar)
+        sim = ttk.Checkbutton(row2, text="Find look-alikes (resized photos, re-encoded videos)", variable=self.similar)
         sim.pack(side="left", padx=(10, 0))
-        if core.Image is None:
+        if not self.can_similar:
             sim.state(["disabled"])
         ttk.Checkbutton(row2, text="All file types", variable=self.all_files).pack(side="left", padx=(10, 0))
         self.scan_btn = ttk.Button(row2, text="Scan", command=self._start_scan)
@@ -142,6 +187,11 @@ class App(tk.Tk):
         if core.Image is None:
             ttk.Label(bar, foreground="#a60", text="Pillow isn't installed: no photo metadata, previews or look-alike "
                       "search. Run: pip install -r requirements.txt").pack(anchor="w")
+
+    def _on_error(self, exc, val, tb):
+        text = "".join(traceback.format_exception(exc, val, tb))
+        log_error(text)
+        messagebox.showerror("CleanSweep", f"Something went wrong: {val}\n\nDetails were saved to {ERROR_LOG}")
 
     def _clear_body(self):
         for w in self.body.winfo_children():
@@ -164,9 +214,11 @@ class App(tk.Tk):
     def _start_scan(self):
         root = Path(self.folder.get()).expanduser()
         if not root.is_dir():
-            messagebox.showerror("cleansweep", "Pick a folder that exists.")
+            messagebox.showerror("CleanSweep", "Pick a folder that exists.")
             return
         root = root.resolve()
+        save_settings({"folder": str(root), "all_files": self.all_files.get(), "similar": self.similar.get(),
+                       "mode": self.mode.get()})
         self.scan_btn.state(["disabled"])
         self.progress["value"] = 0
         self.status.set("Scanning…")
@@ -179,6 +231,7 @@ class App(tk.Tk):
                 res = scan(root, all_files, similar, lambda st, d, t: self.events.put(("progress", st, d, t)))
                 self.events.put(("done", res))
             except Exception as e:
+                log_error(traceback.format_exc())
                 self.events.put(("error", e))
 
         threading.Thread(target=work, daemon=True).start()
@@ -220,7 +273,7 @@ class App(tk.Tk):
         plural = lambda n, w: f"{n} {w}" + ("" if n == 1 else "s")  # noqa: E731
         self.status.set(f"{plural(len(res.owner), 'file')} in {plural(len(res.ages), 'subfolder')}. "
                         f"{plural(n_exact, 'set')} of identical files ({human_size(exact_bytes)} to free), "
-                        f"{plural(n_sim, 'set')} of look-alike photos.")
+                        f"{plural(n_sim, 'set')} of look-alikes.")
         if not self.groups:
             self._show_message("No duplicates found.")
         elif self.mode.get() == "review":
@@ -285,7 +338,7 @@ class App(tk.Tk):
 
     def _apply_all(self):
         n = sum(len(g.members) - 1 for g in self.groups if g.kind == "exact")
-        if not self.dry_run.get() and not messagebox.askyesno("cleansweep", f"Move {n} identical copies into {TRASH_NAME}?"):
+        if not self.dry_run.get() and not messagebox.askyesno("CleanSweep", f"Move {n} identical copies into {TRASH_NAME}?"):
             return
         for i, g in enumerate(self.groups):
             if g.kind == "exact":
@@ -325,9 +378,10 @@ class App(tk.Tk):
         canvas.create_window((0, 0), window=cards, anchor="nw")
         cards.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
 
-        best_px = max(self.res.meta[p].pixels for p in files)
+        px = [self.res.meta[p].pixels for p in files]
+        unique_best = px.count(max(px)) == 1  # "sharpest" only means something when one copy stands out
         for i, p in enumerate(files):
-            sharpest = g.kind == "similar" and self.res.meta[p].pixels == best_px
+            sharpest = g.kind == "similar" and unique_best and px[i] == max(px)
             self._card(cards, i, p, p == suggested, sharpest).grid(row=0, column=i, padx=6, pady=10, sticky="n")
 
         foot = ttk.Frame(self.body)
@@ -370,7 +424,9 @@ class App(tk.Tk):
         lines = [f"Subfolder: {sub.name} (oldest item {fmt_date(self.res.ages[sub][0], False)})",
                  f"Size: {human_size(m.size)}"]
         if m.width:
-            lines.append(f"Resolution: {m.width}×{m.height}" + ("  (sharpest)" if sharpest else ""))
+            bars = m.picture_pixels and m.picture_pixels < m.width * m.height * 0.97
+            lines.append(f"Resolution: {m.width}×{m.height}" + (" with black bars" if bars else "")
+                         + ("  (sharpest)" if sharpest else ""))
         if m.duration:
             lines.append(f"Length: {human_secs(m.duration)}")
         lines.append(f"Taken: {fmt_date(m.taken)}")
@@ -429,5 +485,23 @@ class App(tk.Tk):
         box.pack(fill="both", expand=True, pady=8)
 
 
+def selftest(out: Path) -> None:
+    """Used by the build to check a packaged exe: opens and closes the window, then writes what's available."""
+    try:
+        import pillow_heif  # noqa: F401
+        heif = True
+    except ImportError:
+        heif = False
+    app = App()
+    app.update()
+    app.destroy()
+    out.write_text(json.dumps({"version": VERSION, "pillow": core.Image is not None, "heif": heif,
+                               "opencv": videomatch.available(), "icon": resource("icon.ico").exists()}),
+                   encoding="utf-8")
+
+
 if __name__ == "__main__":
-    App().mainloop()
+    if len(sys.argv) == 3 and sys.argv[1] == "--selftest":
+        selftest(Path(sys.argv[2]))
+    else:
+        App().mainloop()

@@ -6,11 +6,13 @@ Rules:
 
 Two kinds of match:
   - "exact": byte-for-byte identical files. Safe to merge automatically.
-  - "similar": the same photo resized or re-saved (needs Pillow). Never merged
+  - "similar": the same photo resized or re-saved (needs Pillow), or the same
+    video re-encoded, resized, letterboxed or trimmed (needs OpenCV). Never merged
     automatically; the app shows them in review mode for a person to decide.
-    The check is ported from PruneGuard's repost filter: two picture hashes and
-    the shape must agree, then a block-by-block pixel comparison must too, so
-    screenshots sharing a layout and memes on one template don't match.
+    Both checks are ported from PruneGuard's repost filter. Photos: two picture
+    hashes and the shape must agree, then a block-by-block pixel comparison must
+    too, so screenshots sharing a layout and memes on one template don't match.
+    Videos: see videomatch.py.
 
 Nothing is deleted. Removed copies are moved into <root>/_duplicates/, keeping
 their original relative path.
@@ -25,6 +27,8 @@ import struct
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import videomatch
 
 try:
     from PIL import Image, ImageChops, ImageFilter
@@ -70,10 +74,12 @@ class Meta:
     height: int | None = None
     duration: float | None = None  # seconds, videos only
     orientation: int = 1          # EXIF orientation tag
+    picture_pixels: int | None = None  # videos: pixels inside any black bars, once the video has been fingerprinted
 
     @property
     def pixels(self) -> int:
-        return (self.width or 0) * (self.height or 0)
+        """How much picture there is: black bars added around a video copy don't count."""
+        return self.picture_pixels or (self.width or 0) * (self.height or 0)
 
     @property
     def content_date(self) -> float:
@@ -362,7 +368,8 @@ class Group:
     kind: str                  # "exact" or "similar"
     members: list[list[Path]]  # each entry: one picture's identical copies, preferred copy first; members[0] is
                                # the suggested keeper
-    pixel_diff: int = 0        # similar groups only: worst block difference (0-6)
+    pixel_diff: int = 0        # similar photo groups only: worst block difference (0-6)
+    detail: str = ""           # similar video groups only: how the copies differ
     note: str = ""
 
     def files(self) -> list[Path]:
@@ -389,11 +396,13 @@ class ScanResult:
 
 def pick_keeper(files, kind, owner, ages, meta) -> Path:
     """Exact copies: oldest subfolder, then oldest file, then shortest path.
-    Look-alikes: the sharpest copy (most pixels) wins first, then one that kept its date taken, then the
-    exact-copy rule. A resized copy in an older folder isn't worth keeping over the full-size original."""
+    Look-alikes: the sharpest copy (most pixels) wins first, then the longest (an untrimmed video), then one
+    that kept its date taken, then the exact-copy rule. A resized copy in an older folder isn't worth keeping
+    over the full-size original."""
     base = lambda p: (ages[owner[p]], meta[p].mtime, len(str(p)), str(p))  # noqa: E731
     if kind == "similar":
-        return min(files, key=lambda p: (-meta[p].pixels, meta[p].taken is None, *base(p)))
+        return min(files, key=lambda p: (-meta[p].pixels, -round(meta[p].duration or 0), meta[p].taken is None,
+                                          *base(p)))
     return min(files, key=base)
 
 
@@ -405,7 +414,7 @@ def move_to_trash(root: Path, path: Path) -> None:
 
 
 def scan(root: Path, all_files: bool = False, similar: bool = True, progress=None) -> ScanResult:
-    """Read metadata, find exact copies, then (with Pillow) look-alike photos.
+    """Read metadata, find exact copies, then look-alike photos (with Pillow) and videos (with OpenCV).
     `progress(stage, done, total)` is called throughout."""
     groups = collect(root, all_files)
     owner = {f: sub for sub, files in groups.items() for f in files}
@@ -426,13 +435,23 @@ def scan(root: Path, all_files: bool = False, similar: bool = True, progress=Non
         for p in s:
             exact_of[p] = ordered
 
+    def add_similar(g: list[Path], **extra):
+        keep = res.suggested(g, "similar")
+        ordered = [keep] + [p for p in g if p != keep]
+        res.groups.append(Group("similar", [exact_of.get(p, [p]) for p in ordered], **extra))
+
+    # One file per distinct picture or video: identical copies are already handled above.
+    distinct = [p for p in files if exact_of.get(p, [p])[0] == p]
     if similar and Image is not None:
-        # One file per distinct picture: identical copies are already handled above.
-        reps = [p for p in files if meta[p].kind == "image" and exact_of.get(p, [p])[0] == p]
-        for g, diff in find_similar(reps, meta, progress):
-            keep = res.suggested(g, "similar")
-            ordered = [keep] + [p for p in g if p != keep]
-            res.groups.append(Group("similar", [exact_of.get(p, [p]) for p in ordered], pixel_diff=diff))
+        for g, diff in find_similar([p for p in distinct if meta[p].kind == "image"], meta, progress):
+            add_similar(g, pixel_diff=diff)
+    if similar and videomatch.available():
+        groups_v, picture = videomatch.find_same_videos([p for p in distinct if meta[p].kind == "video"], progress)
+        for p, px in picture.items():
+            for copy in exact_of.get(p, [p]):
+                meta[copy].picture_pixels = px
+        for g, detail in groups_v:
+            add_similar(g, detail=detail)
 
     for g in res.groups:
         g.note = describe(g, res)
@@ -445,6 +464,8 @@ def describe(g: Group, res: ScanResult, files: list[Path] | None = None) -> str:
     where = "different subfolders" if len(folders) > 1 else "the same subfolder"
     if g.kind == "exact":
         return f"{len(files)} identical copies in {where}"
+    if res.meta[files[0]].kind == "video":
+        return f"{len(files)} videos in {where}: {g.detail}. Check before merging."
     sizes = sorted({(res.meta[p].width, res.meta[p].height) for p in files}, reverse=True)
     extra = ""
     if len(sizes) > 1:

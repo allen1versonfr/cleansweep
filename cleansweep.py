@@ -1,5 +1,5 @@
 """Command-line version of cleansweep. Dry run unless you pass --apply.
-Only identical files are moved; look-alike photos are listed for you to check in the app."""
+Only identical files are moved; look-alike photos and videos are listed for you to check in the app."""
 
 import argparse
 import sys
@@ -9,11 +9,13 @@ from core import TRASH_NAME, move_to_trash, scan
 
 
 def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")  # file names the console can't show don't crash the listing
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("folder", help="the folder that holds your subfolders")
     ap.add_argument("--apply", action="store_true", help="actually move identical copies (default is a dry run)")
     ap.add_argument("--all-files", action="store_true", help="check every file type, not just pics and vids")
-    ap.add_argument("--no-similar", action="store_true", help="skip the look-alike photo search")
+    ap.add_argument("--no-similar", action="store_true", help="skip the look-alike photo and video search")
     args = ap.parse_args()
 
     root = Path(args.folder).resolve()

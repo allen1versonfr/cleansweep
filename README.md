@@ -1,4 +1,4 @@
-# cleansweep
+# CleanSweep
 
 Finds duplicate pics and vids in the subfolders of one folder.
 
@@ -9,49 +9,58 @@ Removed copies are moved to `_duplicates` inside your folder, never deleted. Che
 
 ## Install
 
-Needs Python 3.10 or newer.
+Download **CleanSweep-Setup.exe** from the [latest release](https://github.com/allen1versonfr/cleansweep/releases/latest) and run it. It installs for your user only, so there's no admin prompt. It adds CleanSweep to the Start menu, and an uninstaller under Windows Settings > Apps.
 
-```
-pip install -r requirements.txt
-```
+If you'd rather not install anything, download **CleanSweep-portable.zip**, unzip it, and run `CleanSweep.exe`.
 
-The packages are optional. Without them, cleansweep still finds identical files, but there are no previews, no metadata and no look-alike search.
+Windows 10 or 11, 64-bit. Windows may warn that the app is from an unknown publisher, because it isn't code-signed. Choose **More info**, then **Run anyway**.
 
-| Package | Adds |
-| --- | --- |
-| Pillow | photo previews, date taken, camera, resolution, look-alike photo search |
-| pillow-heif | the same for iPhone HEIC photos |
-| opencv-python-headless | video previews |
+## Use
 
-## App
-
-```
-python app.py
-```
-
-1. Browse to the folder that holds your subfolders.
+1. Browse to the folder that holds your subfolders. CleanSweep remembers it for next time.
 2. Pick a mode:
-   - **Review each set**: shows every set side by side with previews, the date taken, camera, resolution, length and size. The suggested keeper is pre-selected; pick another, merge, or skip. Keys: 1–9 pick, Enter merge, S skip, ← back.
+   - **Review each set**: shows every set side by side with previews, the date taken, camera, resolution, video length and size. The suggested keeper is pre-selected; pick another, merge, or skip. Keys: 1–9 pick, Enter merge, S skip, ← back.
    - **Merge identical files automatically**: lists every set, then moves all identical copies with one button.
-3. **Dry run** is on by default: nothing moves, you only get a log of what would happen. Untick it when you trust the results.
+3. **Dry run** is on every time the app starts: nothing moves, you only get a log of what would happen. Untick it when you trust the results.
 
 ## What counts as a duplicate
 
 **Identical**: the files' bytes match exactly. These can be merged automatically. The kept copy is the one in the oldest subfolder.
 
-**Look-alike**: the same photo resized or re-saved, for example a copy shrunk for sharing. These are only ever merged in review mode, by you. The suggested keeper is the sharpest copy (most pixels), then the one that still has its date taken, then the oldest subfolder's. The check comes from PruneGuard's repost filter. Two picture fingerprints and the shape have to match, then a block-by-block pixel comparison has to agree. Screenshots that share a layout and memes made from one template with different captions don't count as look-alikes. Neither do blank images.
+**Look-alike**: these are only ever merged in review mode, by you.
+- **Photos** that were resized or re-saved, for example a copy shrunk for sharing. Two picture fingerprints and the shape have to match, then a block-by-block pixel comparison has to agree. Screenshots that share a layout, memes made from one template with different captions, and blank images don't count.
+- **Videos** that were re-encoded, resized, letterboxed, trimmed or mirrored. Small thumbnails taken from across each video are lined up in time, and nearly every frame has to match in every part of the picture. Two different videos filmed in the same place don't count. If a video barely moves (a still picture with music), the app tells you to watch the copies before deciding.
 
-Edited copies (crops, filters) and re-encoded videos are not detected yet.
+For look-alikes, the suggested keeper is the sharpest copy. Black bars around a video don't count toward sharpness. After that come the longest copy (an untrimmed video), the one that still has its date taken, and finally the oldest subfolder's copy.
+
+Both look-alike checks are ported from PruneGuard's repost filter. Cropped or filtered photos are not detected.
 
 ## Which subfolder is older
 
 A subfolder's age is the date of the oldest photo or video inside it: the date taken when the file has one, otherwise the file's modified date. Folder creation dates are unreliable because copying a folder to a new drive resets them. If two subfolders tie (a backup holding the same oldest photo), the one created first counts as older. Each review card shows the subfolder's date.
 
-## Command line
+## Run from source
+
+Needs Python 3.10 or newer.
+
+```
+pip install -r requirements.txt
+python app.py
+```
+
+The packages are optional when running from source. Without Pillow there are no photo previews, no metadata and no photo look-alikes. Without OpenCV there are no video previews and no video look-alikes. Identical files are found either way.
+
+Command line (identical copies only; look-alikes are listed, never moved):
 
 ```
 python cleansweep.py "D:\Photos"           # dry run
 python cleansweep.py "D:\Photos" --apply   # moves identical copies
 ```
 
-`--all-files` checks every file type, `--no-similar` skips the look-alike search. Look-alikes are listed but never moved from the command line.
+## Build
+
+Double-click `scripts\build_exe.bat`, or run `python scripts/build.py` in an environment with `requirements.txt` and `pyinstaller` installed. The result is `dist\CleanSweep\` and `dist\CleanSweep-portable.zip`, plus `dist\CleanSweep-Setup.exe` if [Inno Setup 6](https://jrsoftware.org/isinfo.php) is installed.
+
+Every push to `main` runs the tests and builds on GitHub Actions. The build also installs the installer, runs the installed app and uninstalls it. When `version.py` has a version with no release yet, the build publishes one with the installer and the zip. To release, bump `version.py` and add a matching section to `CHANGELOG.md`.
+
+Tests: `python tests/test_core.py`
