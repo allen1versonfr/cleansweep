@@ -12,6 +12,7 @@
   <div class="brand">
     <img src="icon.png" alt="" width="28" height="28">
     <span>CleanSweep</span>
+    <button type="button" class="ver" id="ver" title="Version and updates"></button>
   </div>
   <form class="folder" id="folder-form">
     <label class="sr-only" for="folder">Folder that holds your subfolders</label>
@@ -40,6 +41,31 @@
 <div class="live-banner" id="live-banner" hidden role="status">
   Dry run is off: merging moves files into <b>_duplicates</b> inside your folder.
 </div>
+
+<div class="update-bar" id="update-bar" hidden role="status">
+  <span id="update-bar-text"></span>
+  <span class="grow"></span>
+  <button type="button" class="btn small" id="update-bar-more">What's new</button>
+  <button type="button" class="btn small" id="update-bar-go"></button>
+  <button type="button" class="btn small quiet" id="update-bar-later">Later</button>
+</div>
+
+<dialog id="updates" aria-labelledby="updates-title">
+  <h1 id="updates-title">Updates</h1>
+  <p id="up-current"></p>
+  <p id="up-status" role="status"></p>
+  <div class="bar" id="up-bar" hidden><span></span></div>
+  <pre id="up-notes" hidden></pre>
+  <label class="switch" title="Asks GitHub for a newer version a few seconds after CleanSweep opens. Nothing is installed without you pressing Update now.">
+    <input type="checkbox" role="switch" id="up-auto" aria-label="Check for updates when CleanSweep starts">
+    <span class="track" aria-hidden="true"></span>Check for updates when CleanSweep starts</label>
+  <div class="row">
+    <button type="button" class="btn" id="up-check">Check now</button>
+    <button type="button" class="btn primary" id="up-go" hidden></button>
+    <span class="grow"></span>
+    <button type="button" class="btn quiet" id="up-close">Close</button>
+  </div>
+</dialog>
 
 <main id="main" tabindex="-1">
 

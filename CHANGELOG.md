@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.2.0] - 2026-11-30
+
+Updates from inside the app.
+
+- CleanSweep checks GitHub for a newer version a few seconds after it opens. When there is one, a bar says so, with What's new and Update now.
+- Update now downloads the new installer, checks it against GitHub's checksum, installs it, and reopens CleanSweep.
+- The version button in the header opens Updates: check now, read the release notes, or turn automatic checks off.
+- The portable copy can't install itself, so it links to the release page instead.
+
 ## [1.1.0] - 2026-11-30
 
 A new look.

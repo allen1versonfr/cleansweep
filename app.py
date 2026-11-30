@@ -16,6 +16,7 @@ from pathlib import Path
 import webview
 
 import core
+import updater
 import videomatch
 from core import VIDEO_EXTS
 from session import Session
@@ -50,6 +51,10 @@ def log_error(text: str) -> None:
             f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} CleanSweep {VERSION}\n{text}\n")
     except OSError:
         pass
+
+
+def log_info(text: str) -> None:
+    """Update checks and downloads: kept out of the error log unless something fails."""
 
 
 def load_settings() -> dict:
@@ -209,6 +214,39 @@ class Api:
         log_error(f"page: {text}")
         return str(ERROR_LOG)
 
+    # ---------- updates ----------
+
+    def update_view(self) -> dict:
+        return updater.view()
+
+    def update_check(self) -> dict:
+        return updater.check(log=log_info)
+
+    def update_set_auto(self, on: bool) -> dict:
+        updater.set_auto(bool(on))
+        return updater.view()
+
+    def update_install(self) -> dict:
+        """Download the new Setup, start it, and close: Setup reopens CleanSweep once it has upgraded it."""
+        if not updater.installed():
+            return {"ok": False, "error": "This copy wasn't installed with Setup. Download the update from GitHub instead."}
+
+        def work():
+            try:
+                updater.launch_installer(updater.download(log=log_info), log=log_info)
+                time.sleep(1.0)  # let the page show "Installing"
+                self._window.destroy()
+            except Exception:
+                log_error(traceback.format_exc())
+
+        threading.Thread(target=work, daemon=True).start()
+        return {"ok": True}
+
+    def open_release_page(self) -> None:
+        page = updater.view()["page"]
+        if page.startswith("https://github.com/"):  # only ever GitHub, whatever the release data says
+            os.startfile(page)
+
     # ---------- build check ----------
 
     def selftest_done(self, rendered: bool) -> None:
@@ -223,10 +261,31 @@ class Api:
         self._window.destroy()
 
 
+def selftest_update(out: Path) -> None:
+    """Used by the build: check, download and start the installer the way "Update now" does, without a window.
+    Point CLEANSWEEP_UPDATE_API at a test release first."""
+    v = updater.check(log=log_info)
+    result = {"checked": v["state"] != "error", "available": v["available"], "latest": v["latest"],
+              "can_install": v["can_install"], "error": v["error"]}
+    try:
+        path = updater.download(log=log_info)
+        result["downloaded"] = path.is_file()
+        updater.launch_installer(path, log=log_info)
+        result["launched"] = True
+    except Exception as e:
+        result["error"] = str(e)
+    out.write_text(json.dumps(result), encoding="utf-8")
+
+
 def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--selftest-update":
+        selftest_update(Path(sys.argv[2]))
+        return
     api = Api()
     if len(sys.argv) == 3 and sys.argv[1] == "--selftest":
         api._selftest_out = Path(sys.argv[2])
+    else:
+        updater.start_background(log=log_info)
     api._window = webview.create_window(
         # pywebview serves only this page's folder, so everything the page loads lives in ui/.
         f"CleanSweep {VERSION}", str(resource("ui", "index.html")), js_api=api,

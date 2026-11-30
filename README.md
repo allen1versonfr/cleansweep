@@ -25,6 +25,10 @@ Windows 10 or 11, 64-bit. Windows may warn that the app is from an unknown publi
 
 The app follows Windows' light or dark setting.
 
+## Updates
+
+CleanSweep checks GitHub for a newer version a few seconds after it opens. When there is one, a bar appears under the options. **Update now** downloads the new installer, checks it against GitHub's checksum, installs it and reopens CleanSweep; nothing is installed until you press it. The version button next to the name (for example `v1.2.0`) opens **Updates**, where you can check now, read what's new, or turn the automatic check off. The portable zip can't update itself, so it links to the release page instead.
+
 ## What counts as a duplicate
 
 **Identical**: the files' bytes match exactly. These can be merged automatically. The kept copy is the one in the oldest subfolder.
@@ -65,6 +69,6 @@ Double-click `scripts\build_exe.bat`, or run `python scripts/build.py` in an env
 
 Every push to `main` runs the tests and builds on GitHub Actions. The build also installs the installer, runs the installed app and uninstalls it. When `version.py` has a version with no release yet, the build publishes one with the installer and the zip. To release, bump `version.py` and add a matching section to `CHANGELOG.md`.
 
-Tests: `python tests/test_core.py`
+Tests: `python tests/test_core.py` and `python tests/test_updater.py` (against a fake GitHub release, no internet needed)
 
-The screens are `ui/index.html`, `ui/app.css` and `ui/app.js`; their design direction is in `DESIGN.md`. To work on them in a normal browser, run `python scripts/devserver.py` and open `http://localhost:8765/ui/index.html`: the page talks to the real Python code, but the folder picker doesn't open there, so type the path.
+The screens are `ui/index.html`, `ui/app.css` and `ui/app.js`; their design direction is in `DESIGN.md`. To work on them in a normal browser, run `python scripts/devserver.py` and open `http://localhost:8765/ui/index.html`: the page talks to the real Python code, but the folder picker doesn't open there, so type the path. Add `--fake-update` to pretend GitHub has a newer version, to see the update screens.

@@ -309,7 +309,7 @@ $("back").addEventListener("click", () => { if (ui.current > 0) openSet(ui.curre
 $("finish").addEventListener("click", showSummary);
 
 document.addEventListener("keydown", (e) => {
-  if (ui.view !== "review" || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (ui.view !== "review" || e.ctrlKey || e.altKey || e.metaKey || $("updates").open) return;
   const tag = e.target.tagName;
   if (tag === "INPUT" && e.target.type === "text") return;
   if (e.key === "Enter" && tag !== "BUTTON") { e.preventDefault(); merge(); }
@@ -389,4 +389,72 @@ async function showSummary() {
 
 $("sum-back").addEventListener("click", () => {
   if (mode() === "auto") renderAuto(); else openSet(firstOpenSet(0));
+});
+
+// ---------- updates ----------
+
+const up = { view: null, poll: null, later: false };
+
+async function refreshUpdates() {
+  const v = up.view = await api().update_view();
+  $("ver").textContent = v.available ? `v${v.current} · update` : `v${v.current}`;
+  $("ver").classList.toggle("has-update", v.available);
+  $("ver").setAttribute("aria-label", `Version ${v.current}${v.available ? `, update to ${v.latest} available` : ""}: updates`);
+
+  // The bar: only when a newer version is known and you haven't said "Later" this session.
+  const bar = $("update-bar");
+  bar.hidden = !v.available || up.later || v.state === "installing";
+  $("update-bar-text").textContent = `CleanSweep ${v.latest} is available.`;
+  $("update-bar-go").textContent = v.can_install ? "Update now" : "Get it on GitHub";
+
+  // The dialog.
+  $("up-current").textContent = `You have CleanSweep ${v.current}.`;
+  $("up-auto").checked = v.auto;
+  const status = $("up-status");
+  const pct = Math.round(100 * v.progress);
+  status.className = v.state === "error" ? "danger-text" : "";
+  status.textContent =
+    v.state === "checking" ? "Checking GitHub for a newer version…" :
+    v.state === "downloading" ? `Downloading ${v.latest}… ${pct}%` :
+    v.state === "installing" ? `Installing ${v.latest}. CleanSweep closes now and opens again when it's done.` :
+    v.state === "error" ? v.error :
+    v.available ? `Version ${v.latest} is available${v.size ? ` (${size(v.size)})` : ""}.` :
+    v.checked ? `You're up to date. Last checked ${date(v.checked)}.` :
+    "Not checked yet.";
+  $("up-bar").hidden = v.state !== "downloading";
+  $("up-bar").querySelector("span").style.width = pct + "%";
+  $("up-notes").hidden = !v.available || !v.notes;
+  $("up-notes").textContent = v.notes;
+  const go = $("up-go");
+  go.hidden = !v.available;
+  go.textContent = v.can_install ? `Update to ${v.latest}` : "Open the release page";
+  const busy = ["checking", "downloading", "installing"].includes(v.state);
+  go.disabled = $("up-check").disabled = busy;
+
+  clearTimeout(up.poll);
+  if (busy) up.poll = setTimeout(refreshUpdates, 300);
+}
+
+async function installUpdate() {
+  if (!up.view) return;
+  if (!up.view.can_install) { api().open_release_page(); return; }
+  if (!$("updates").open) $("updates").showModal();
+  const r = await api().update_install();
+  if (!r.ok) { toast(r.error); return; }
+  refreshUpdates();
+}
+
+$("ver").addEventListener("click", () => { $("updates").showModal(); refreshUpdates(); });
+$("up-close").addEventListener("click", () => $("updates").close());
+$("up-check").addEventListener("click", async () => { setTimeout(refreshUpdates, 50); await api().update_check(); refreshUpdates(); });
+$("up-auto").addEventListener("change", async () => { await api().update_set_auto($("up-auto").checked); });
+$("up-go").addEventListener("click", installUpdate);
+$("update-bar-go").addEventListener("click", installUpdate);
+$("update-bar-more").addEventListener("click", () => { $("updates").showModal(); refreshUpdates(); });
+$("update-bar-later").addEventListener("click", () => { up.later = true; $("update-bar").hidden = true; });
+
+// The start-up check runs in Python a few seconds after launch; pick up its answer.
+window.addEventListener("pywebviewready", () => {
+  refreshUpdates();
+  setTimeout(refreshUpdates, 6000);
 });

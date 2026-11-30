@@ -108,6 +108,28 @@ input[type=text]:focus-visible { outline-offset: 0; border-color: var(--accent);
 }
 .live-banner b { color: var(--danger); }
 
+/* ---------- updates ---------- */
+
+.ver {
+  font: 500 12px var(--font); color: var(--tx2); background: transparent; border: 1px solid transparent;
+  border-radius: 6px; padding: 2px 6px; cursor: pointer;
+}
+.ver:hover { color: var(--tx1); border-color: var(--line); }
+.ver.has-update { color: var(--accent); font-weight: 600; }
+
+.update-bar {
+  display: flex; align-items: center; gap: 8px; padding: 6px 20px;
+  background: var(--raised); border-bottom: 1px solid var(--line); color: var(--tx0); font-weight: 500;
+}
+
+dialog {
+  width: min(560px, calc(100vw - 48px)); border: 1px solid var(--line); border-radius: 10px; padding: 22px 24px;
+  background: var(--panel); color: var(--tx0); box-shadow: var(--lift);
+}
+dialog::backdrop { background: rgba(0, 0, 0, .35); }
+dialog .row { display: flex; gap: 8px; align-items: center; margin-top: 16px; }
+dialog pre { max-height: 220px; margin: 0 0 12px; font: 13.5px/1.5 var(--font); }
+
 main { flex: 1; min-height: 0; display: flex; }
 main:focus { outline: none; }
 
@@ -264,3 +286,4 @@ pre {
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+.danger-text { color: var(--danger); }

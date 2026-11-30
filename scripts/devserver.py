@@ -1,22 +1,34 @@
 """Development only: serves the UI to a normal browser, answering its api calls with the real app.Api.
 
-    python scripts/devserver.py [port]      then open http://localhost:8765/ui/index.html
+    python scripts/devserver.py [port] [--fake-update]      then open http://localhost:8765/ui/index.html
 
 The page's window.pywebview.api is replaced by fetch calls to /api/<method>. The folder picker has no window
-here, so type the folder path instead.
+here, so type the folder path instead. --fake-update pretends GitHub has a version 9.9.9, to see the update screens.
 """
 
 import json
+import os
 import sys
+import tempfile
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+if "--fake-update" in sys.argv:
+    sys.argv.remove("--fake-update")
+    sys.path.insert(0, str(ROOT / "tests"))
+    from fake_release import serve
+    _asset = Path(tempfile.mkdtemp()) / "setup.bin"
+    _asset.write_bytes(os.urandom(2_000_000))
+    os.environ["CLEANSWEEP_UPDATE_API"] = serve("9.9.9", _asset) + "/latest"
+
 import app  # noqa: E402
+import updater  # noqa: E402
 
 API = app.Api()
+updater.start_background(log=lambda *_: None)  # as the real window does at start-up
 
 SHIM = b"""<script>
 window.pywebview = { api: new Proxy({}, { get: (_, name) => async (...args) => {

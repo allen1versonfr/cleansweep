@@ -58,6 +58,8 @@ Name: "{autodesktop}\CleanSweep"; Filename: "{app}\CleanSweep.exe"; Tasks: deskt
 
 [Run]
 Filename: "{app}\CleanSweep.exe"; Description: "Open CleanSweep"; Flags: nowait postinstall skipifsilent
+; after an in-app update, reopen CleanSweep
+Filename: "{app}\CleanSweep.exe"; Flags: nowait; Check: IsAppUpdate
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im CleanSweep.exe"; Flags: runhidden; RunOnceId: "StopCleanSweep"
@@ -68,11 +70,22 @@ Type: filesandordirs; Name: "{app}"
 Type: filesandordirs; Name: "{localappdata}\CleanSweep"
 
 [Code]
+{ In-app updates run Setup as:  CleanSweep-Setup.exe /SILENT /SUPPRESSMSGBOXES /UPDATE=1
+  It waits for CleanSweep to close itself, upgrades in place and opens CleanSweep again. }
+function IsAppUpdate(): Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
 begin
+  { started by CleanSweep itself, which is closing: give it a moment first }
+  if IsAppUpdate() then
+    Sleep(2500);
   { close a running CleanSweep before upgrading it }
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im CleanSweep.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Sleep(500);
   Result := '';
 end;

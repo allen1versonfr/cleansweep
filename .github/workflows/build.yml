@@ -41,7 +41,9 @@ jobs:
           "VERSION=$ver" >> $env:GITHUB_ENV
 
       - name: Tests
-        run: python tests/test_core.py
+        run: |
+          python tests/test_core.py
+          python tests/test_updater.py
 
       - name: Install Inno Setup
         shell: pwsh
@@ -67,10 +69,35 @@ jobs:
           if ($got.version -ne $env:VERSION -or -not $got.pillow -or -not $got.opencv -or -not $got.ui) { Write-Host "::error::installed app self-test failed"; exit 1 }
           $lnk = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Filter "CleanSweep.lnk" -Recurse
           if (-not $lnk) { Write-Host "::error::no Start menu shortcut"; exit 1 }
+
+          # In-app update, end to end: a fake release "9.9.9" whose Setup is this build. The installed app checks,
+          # downloads, verifies and starts Setup the way "Update now" does; Setup must upgrade in place and reopen it.
+          Remove-Item "$dir\README.md"                       # comes back only if Setup really reinstalls
+          $fake = Start-Process python -ArgumentList "tests/fake_release.py", "9.9.9", "dist/CleanSweep-Setup.exe", "8790" -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 2
+          $env:CLEANSWEEP_UPDATE_API = "http://127.0.0.1:8790/latest"
+          $uout = "$env:RUNNER_TEMP\update.json"
+          Start-Process $exe -ArgumentList "--selftest-update", $uout -Wait
+          $u = Get-Content $uout -Raw | ConvertFrom-Json
+          Write-Host "Update self-test: $($u | ConvertTo-Json -Compress)"
+          if (-not ($u.available -and $u.can_install -and $u.downloaded -and $u.launched)) { Write-Host "::error::the installed app couldn't start an update"; exit 1 }
+          $reopened = $false
+          foreach ($i in 1..60) {
+            Start-Sleep -Seconds 2
+            if ((Test-Path "$dir\README.md") -and (Get-Process CleanSweep -ErrorAction SilentlyContinue)) { $reopened = $true; break }
+          }
+          Get-Content "$env:LOCALAPPDATA\CleanSweep\updates\update-install.log" -Tail 5 -ErrorAction SilentlyContinue
+          Stop-Process -Name CleanSweep -Force -ErrorAction SilentlyContinue
+          Stop-Process -Id $fake.Id -Force -ErrorAction SilentlyContinue
+          Remove-Item Env:CLEANSWEEP_UPDATE_API
+          if (-not $reopened) { Write-Host "::error::Setup didn't upgrade CleanSweep and reopen it"; exit 1 }
+          Write-Host "In-app update: downloaded, upgraded in place, reopened."
+          Start-Sleep -Seconds 2
+
           Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait
           Start-Sleep -Seconds 3
           if (Test-Path $exe) { Write-Host "::error::uninstall left CleanSweep.exe behind"; exit 1 }
-          Write-Host "Install, run and uninstall all worked."
+          Write-Host "Install, run, update and uninstall all worked."
 
       - uses: actions/upload-artifact@v4
         with:
