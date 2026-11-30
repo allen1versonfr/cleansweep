@@ -1,0 +1,52 @@
+"""Command-line version of cleansweep. Dry run unless you pass --apply.
+Only identical files are moved; look-alike photos are listed for you to check in the app."""
+
+import argparse
+import sys
+from pathlib import Path
+
+from core import TRASH_NAME, move_to_trash, scan
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("folder", help="the folder that holds your subfolders")
+    ap.add_argument("--apply", action="store_true", help="actually move identical copies (default is a dry run)")
+    ap.add_argument("--all-files", action="store_true", help="check every file type, not just pics and vids")
+    ap.add_argument("--no-similar", action="store_true", help="skip the look-alike photo search")
+    args = ap.parse_args()
+
+    root = Path(args.folder).resolve()
+    if not root.is_dir():
+        print(f"Not a folder: {root}")
+        return 1
+
+    res = scan(root, args.all_files, not args.no_similar)
+    rel = lambda p: p.relative_to(root)  # noqa: E731
+    print(f"Scanned {len(res.owner)} files in {len(res.ages)} subfolders, {len(res.groups)} duplicate sets.")
+    moved = freed = 0
+    for g in res.groups:
+        files = g.files()
+        if g.kind == "similar":
+            print(f"\nLOOK-ALIKE (not moved, check in the app): {g.note}")
+            for p in files:
+                print(f"  {rel(p)}")
+            continue
+        print(f"\nKEEP  {rel(files[0])}")
+        for p in files[1:]:
+            print(f"  dup {rel(p)}")
+            freed += res.meta[p].size
+            if args.apply:
+                move_to_trash(root, p)
+            moved += 1
+
+    mb = freed / (1024 * 1024)
+    if args.apply:
+        print(f"\nMoved {moved} identical copies ({mb:.1f} MB) into {root / TRASH_NAME}")
+    else:
+        print(f"\nDry run: {moved} identical copies ({mb:.1f} MB) would be moved. Run again with --apply to do it.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
