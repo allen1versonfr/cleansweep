@@ -14,6 +14,25 @@ def photo(seed: int) -> Image.Image:
     return Image.fromarray(base).resize((1600, 1200), Image.BICUBIC)
 
 
+def scene(seed: int, w: int = 1800, h: int = 1200) -> Image.Image:
+    """A photo with real detail (shapes, edges, grain), as crops are found by their corners."""
+    r = np.random.default_rng(seed)
+    img = Image.fromarray(r.integers(0, 255, (10, 15, 3)).astype(np.uint8)).resize((w, h), Image.BICUBIC)
+    d = ImageDraw.Draw(img)
+    for _ in range(100):
+        x, y, s = int(r.integers(0, w)), int(r.integers(0, h)), int(r.integers(12, 90))
+        c = tuple(int(v) for v in r.integers(0, 255, 3))
+        k = int(r.integers(0, 3))
+        if k == 0:
+            d.rectangle((x, y, x + s, y + s * 0.7), fill=c)
+        elif k == 1:
+            d.ellipse((x, y, x + s, y + s), fill=c, outline=(0, 0, 0))
+        else:
+            d.line((x, y, x + s * 2, y + s), fill=c, width=4)
+    grain = np.asarray(img).astype(np.int16) + r.integers(-12, 12, (h, w, 1))
+    return Image.fromarray(np.clip(grain, 0, 255).astype(np.uint8))
+
+
 def frames(seed: int, n: int = 60, size=(320, 240)):
     """A moving scene: a fixed background (same for every seed) with a few objects moving around."""
     w, h = size
@@ -29,8 +48,8 @@ def frames(seed: int, n: int = 60, size=(320, 240)):
         yield f
 
 
-def write(path: Path, imgs, fps=10, size=None, letterbox=0, mirror=False):
-    imgs = list(imgs)
+def write(path: Path, imgs, fps=10, size=None, letterbox=0, mirror=False, rotate=0):
+    imgs = [np.ascontiguousarray(np.rot90(f, rotate)) for f in imgs]
     h, w = imgs[0].shape[:2]
     if size:
         w, h = size
@@ -86,6 +105,20 @@ def build(root: Path) -> Path:
         shot = photo(21)
         ImageDraw.Draw(shot).ellipse((x, 400, x + 380, 780), fill=(240, 30, 30))
         shot.save((old if n == 1 else new) / f"burst_{n}.jpg", quality=92)
+    # Crops of one photo, and photos that share part of a picture without being a crop.
+    o = scene(31)
+    o.save(old / "harbour.jpg", quality=92)
+    o.crop((270, 180, 1530, 1020)).save(new / "harbour_crop.jpg", quality=88)            # 70% from the middle
+    o.crop((300, 0, 1500, 1200)).save(new / "harbour_square.jpg", quality=88)            # square crop
+    o.crop((450, 200, 1650, 1000)).resize((480, 320)).save(new / "harbour_small.jpg", quality=70)  # cut and shrunk
+    pano = scene(32, 2700, 1200)
+    pano.crop((0, 0, 1800, 1200)).save(old / "pano_left.jpg", quality=90)                # overlapping halves of a
+    pano.crop((900, 0, 2700, 1200)).save(new / "pano_right.jpg", quality=90)             # panorama: not a crop
+    logo = scene(33, 300, 220)
+    for n, seed in ((1, 34), (2, 35)):
+        im = scene(seed)
+        im.paste(logo, (1400, 900))                                                       # same logo, different photos
+        im.save((old if n == 1 else new) / f"logo_{n}.jpg", quality=90)
     Image.new("RGB", (500, 500), "black").save(old / "blank1.png")
     Image.new("RGB", (400, 400), "black").save(new / "blank2.png")          # blank: not a match
 
@@ -96,6 +129,8 @@ def build(root: Path) -> Path:
     write(new / "clip_letterbox.mp4", clip, letterbox=40)                   # black bars added
     write(new / "clip_trim.mp4", clip[15:50])                               # trimmed
     write(new / "clip_mirror.mp4", clip, mirror=True)                       # mirrored
+    write(new / "clip_sideways.mp4", clip, rotate=1)                        # saved sideways (90 degrees)
+    write(new / "clip_upside.mp4", clip, rotate=2)                          # upside down
     write(new / "other_take.mp4", frames(2))                                # same room, different video
     write(new / "\u00e9t\u00e9 vid\u00e9o.mp4", frames(3))                   # non-ASCII name, no match
     shutil.copy2(new / "\u00e9t\u00e9 vid\u00e9o.mp4", old / "\u00e9t\u00e9 copy.mp4")

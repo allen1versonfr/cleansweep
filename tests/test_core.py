@@ -53,18 +53,28 @@ def main() -> int:
                 check(word in sunset.detail, f"photo set says how copies differ: {word} ({sunset.detail})")
             check("2019 trip/sunset.jpg" == rel(sunset.members[0][0]), "the original, not a framed copy, is suggested")
 
+        harbour = ("similar", frozenset({"2019 trip/harbour.jpg", "2024 backup/harbour_crop.jpg",
+                                         "2024 backup/harbour_square.jpg", "2024 backup/harbour_small.jpg"}))
+        check(harbour in sets, "cropped copies (middle, square, cut and shrunk) join their original")
+        if harbour in sets:
+            check("cropped" in sets[harbour].detail, f"photo set says the copies are cropped ({sets[harbour].detail})")
+            check(keeper.get(harbour) == "2019 trip/harbour.jpg", "cropped copies: the whole picture is suggested")
+
         all_rel = {rel(m[0]) for g in res.groups for m in g.members}
+        check(not {"2019 trip/pano_left.jpg", "2024 backup/pano_right.jpg"} & all_rel, "overlapping panorama halves: no match")
+        check(not {"2019 trip/logo_1.jpg", "2024 backup/logo_2.jpg"} & all_rel, "different photos with the same logo: no match")
         check(not {"2019 trip/burst_1.jpg", "2024 backup/burst_2.jpg"} & all_rel, "burst shots of one scene: no match")
         check(not {"2019 trip/meme1.png", "2024 backup/meme2.png"} & all_rel, "same template, different caption: no match")
         check(not {"2019 trip/blank1.png", "2024 backup/blank2.png"} & all_rel, "blank images: no match")
 
         videos = ("similar", frozenset({"2019 trip/clip.mp4", "2024 backup/clip_small.mp4", "2024 backup/clip_letterbox.mp4",
-                                        "2024 backup/clip_trim.mp4", "2024 backup/clip_mirror.mp4"}))
-        check(videos in sets, "re-encoded, smaller, letterboxed, trimmed and mirrored videos are one look-alike set")
+                                        "2024 backup/clip_trim.mp4", "2024 backup/clip_mirror.mp4",
+                                        "2024 backup/clip_sideways.mp4", "2024 backup/clip_upside.mp4"}))
+        check(videos in sets, "re-encoded, smaller, letterboxed, trimmed, mirrored and rotated videos are one look-alike set")
         check(keeper.get(videos) == "2019 trip/clip.mp4", "look-alike videos: black bars don't make a copy look sharper")
         if videos in sets:
             d = sets[videos].detail
-            check("trimmed" in d and "mirrored" in d, f"video set says how copies differ ({d})")
+            check("trimmed" in d and "mirrored" in d and "rotated" in d, f"video set says how copies differ ({d})")
         check("2024 backup/other_take.mp4" not in all_rel, "a different video against the same background: no match")
 
         m = res.meta[root / "2019 trip" / "beach.jpg"]

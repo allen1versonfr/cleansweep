@@ -104,8 +104,20 @@ def unpack(blob: bytes | None):
     return float(dur), t, z, sd >= 6  # nearly flat frames (black, fades) match anything: they don't count
 
 
+def _turned(u, quarter: int, mirror: bool):
+    """The fingerprint turned `quarter` quarter-turns and optionally mirrored. Thumbnails are square, so a copy
+    saved sideways or upside down gives exactly these thumbnails."""
+    z = np.rot90(u[2], quarter, axes=(1, 2))
+    if mirror:
+        z = z[:, :, ::-1]
+    return u[0], u[1], np.ascontiguousarray(z), u[3]
+
+
+TURNS = [(q, m) for m in (False, True) for q in range(4)]  # as is first
+
+
 def _mirror(u):
-    return u[0], u[1], np.ascontiguousarray(u[2][:, :, ::-1]), u[3]
+    return _turned(u, 0, True)
 
 
 def _align(a, b) -> dict | None:
@@ -161,10 +173,10 @@ def match(a, b) -> dict | None:
     if a[0] > b[0]:  # line up the shorter video against the longer one
         a, b = b, a
     best = None
-    for mirrored, u in ((False, a), (True, _mirror(a))):
-        st = _align(u, b)
-        if st and (best is None or st["share"] > best["share"]):
-            best = dict(st, mirrored=mirrored)
+    for q, m in TURNS:
+        st = _align(_turned(a, q, m), b)
+        if st and (best is None or st["share"] > best["share"] + 1e-9):
+            best = dict(st, mirrored=m, rotated=q != 0)
     if best:
         best["ok"] = best["matched"] >= VSIG_MIN and best["share"] >= VSIG_SHARE and best["cover"] >= VSIG_COVER
         best["static"] = _static(a) and _static(b)
@@ -177,6 +189,8 @@ def flags(st: dict) -> set[str]:
     out = set()
     if st.get("mirrored"):
         out.add("mirrored")
+    if st.get("rotated"):
+        out.add("rotated")
     if abs(da - db_) > max(0.5, 0.05 * max(da, db_)):
         out.add("trimmed")
     if st.get("static"):
@@ -185,7 +199,7 @@ def flags(st: dict) -> set[str]:
 
 
 def label(fl: set[str]) -> str:
-    bits = [f for f in ("trimmed", "mirrored") if f in fl]
+    bits = [f for f in ("trimmed", "rotated", "mirrored") if f in fl]
     text = "same video, re-encoded" + (f" (some copies {' and '.join(bits)})" if bits else "")
     if "static" in fl:
         text += "; it barely moves, so watch them before deciding"
@@ -241,7 +255,8 @@ def find_same_videos(videos: list[Path], progress=None) -> tuple[list[tuple[list
         if progress:
             progress("Comparing videos", i + 1, len(paths))
         votes = np.zeros(len(paths), np.int32)
-        for u in (sigs[p], _mirror(sigs[p])):
+        for q, m in TURNS:
+            u = _turned(sigs[p], q, m)
             for key in _frame_keys(u[2])[u[3]]:
                 close = _popcount64(K ^ key) <= KEY_BITS
                 if close.any():

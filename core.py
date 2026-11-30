@@ -30,6 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
+import cropmatch
 import videomatch
 
 try:
@@ -230,7 +231,7 @@ _TURNS = {None: set(), 0: {"mirrored"}, 2: {"rotated"}, 3: {"rotated"}, 4: {"rot
 _DCT_M = np.array(_DCT)
 BORDER_TOL = 24       # a border row or column: every pixel within this of the corner colour
 SAME_PIXELS = "same pixels, only the file info differs"
-_PHOTO_ORDER = [SAME_PIXELS, "resized or re-saved", "rotated", "mirrored", "borders added or cut",
+_PHOTO_ORDER = [SAME_PIXELS, "resized or re-saved", "cropped", "rotated", "mirrored", "borders added or cut",
                 "colours, brightness or a small mark edited"]
 
 
@@ -366,6 +367,36 @@ def _same_pixels(p1: Path, p2: Path) -> bool:
         return a.size == b.size and a.convert("RGB").tobytes() == b.convert("RGB").tobytes()
 
 
+EDITED = "colours, brightness or a small mark edited"
+
+
+def _same_picture(a, b) -> tuple[int, bool] | None:
+    """Two PIXEL_SIZE-square colour pictures: (block difference, edited?) when they show the same picture."""
+    diff = _block_diff(a.convert("L"), b.convert("L"))
+    if diff <= PIXEL_MAX:
+        return diff, False
+    if edited_blocks(a, b) <= EDIT_BAD_MAX:
+        return diff, True
+    return None
+
+
+def compare_crop(small: Path, ms: Meta, big: Path, mb: Meta, box) -> tuple[int, set[str]] | None:
+    """Is `small` the part of `big` inside `box` (0-1 coordinates of big's trimmed picture)?"""
+    try:
+        a, _ = _picture(small, PIXEL_SIZE * 2, ms.orientation, "RGB")
+        b, _ = _picture(big, PIXEL_SIZE * 4, mb.orientation, "RGB")
+        w, h = b.size
+        b = b.crop((round(box[0] * w), round(box[1] * h), round(box[2] * w), round(box[3] * h)))
+        a = a.resize((PIXEL_SIZE, PIXEL_SIZE), Image.BOX)
+        b = b.resize((PIXEL_SIZE, PIXEL_SIZE), Image.BOX)
+        same = _same_picture(a, b)
+        if same is None:
+            return None
+        return same[0], {"cropped"} | ({EDITED} if same[1] else set())
+    except Exception:
+        return None
+
+
 def compare_photos(p1: Path, m1: Meta, p2: Path, m2: Meta, turn=None) -> tuple[int, set[str]] | None:
     """Step 2: shrink both to the same size (p1 turned by `turn`) and compare block by block, as they are and, if
     that fails, with brightness evened out. Returns (difference, how the copies differ), or None if they aren't
@@ -378,11 +409,12 @@ def compare_photos(p1: Path, m1: Meta, p2: Path, m2: Meta, turn=None) -> tuple[i
         a = a.resize((PIXEL_SIZE, PIXEL_SIZE), Image.BOX)
         b = b.resize((PIXEL_SIZE, PIXEL_SIZE), Image.BOX)
         how = set(_TURNS[turn])
-        diff = _block_diff(a.convert("L"), b.convert("L"))
-        if diff > PIXEL_MAX:
-            if edited_blocks(a, b) > EDIT_BAD_MAX:
-                return None
-            how.add("colours, brightness or a small mark edited")
+        same = _same_picture(a, b)
+        if same is None:
+            return None
+        diff, edited = same
+        if edited:
+            how.add(EDITED)
         if (kept1 < 1) != (kept2 < 1) or abs(kept1 - kept2) > .03:
             how.add("borders added or cut")
         if (m1.width or 0) * (m1.height or 0) != (m2.width or 0) * (m2.height or 0):
@@ -462,6 +494,42 @@ def find_similar(images: list[Path], meta: dict[Path, Meta], progress=None) -> l
             worst.pop(ra, None)
             hows.pop(ra, None)
         worst[rb], hows[rb] = w, h
+
+    def join(a, b, r):
+        ra, rb = find(a), find(b)
+        w = max(worst.get(ra, 0), worst.get(rb, 0), r[0])
+        h = hows.get(ra, set()) | hows.get(rb, set()) | r[1]
+        if ra != rb:
+            parent[ra] = rb
+            worst.pop(ra, None)
+            hows.pop(ra, None)
+        worst[rb], hows[rb] = w, h
+
+    # Crops: one picture cut out of another never matches as a whole, so line photos up by their ORB points.
+    if cropmatch.available():
+        orb = {}
+        for i, p in enumerate(feats, 1):
+            if progress and (i % 20 == 0 or i == len(feats)):
+                progress("Looking for cropped photos", i, len(feats))
+            try:
+                f = cropmatch.features(_picture(p, cropmatch.SIDE, meta[p].orientation)[0])
+            except Exception:
+                f = None
+            if f:
+                orb[p] = f
+        cands = [(a, b) for a, b in cropmatch.candidates(orb) if find(a) != find(b)]
+        for i, (a, b) in enumerate(cands, 1):
+            if progress:
+                progress("Checking cropped photos", i, len(cands))
+            if find(a) == find(b):
+                continue
+            placed = cropmatch.place(orb[a], orb[b])
+            if not placed:
+                continue
+            small, big = (a, b) if placed[0] == 0 else (b, a)
+            r = compare_crop(small, meta[small], big, meta[big], placed[2])
+            if r:
+                join(small, big, r)
 
     groups = defaultdict(list)
     for p in feats:

@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.4.0] - 2026-11-30
+
+Cropped photos and rotated videos.
+
+- Cropped copies of a photo are found: cut from the middle, cut square, cut from a corner, or cut and then shrunk or brightened. The whole picture is suggested as the one to keep.
+- Overlapping halves of a panorama and different photos with the same logo don't count as crops.
+- Videos saved sideways or upside down are found, and the set says "rotated".
+
 ## [1.3.0] - 2026-11-30
 
 Sharper look-alike detection, and clearer subfolders.
