@@ -34,12 +34,14 @@ CleanSweep checks GitHub for a newer version a few seconds after it opens. When 
 **Identical**: the files' bytes match exactly. These can be merged automatically. The kept copy is the one in the oldest subfolder.
 
 **Look-alike**: these are only ever merged in review mode, by you.
-- **Photos** that were resized or re-saved, for example a copy shrunk for sharing. Two picture fingerprints and the shape have to match, then a block-by-block pixel comparison has to agree. Screenshots that share a layout, memes made from one template with different captions, and blank images don't count.
+- **Photos** that were resized or re-saved, rotated or flipped, framed or screenshotted (plain borders and bars are trimmed first), or edited for brightness, contrast, colour or black and white, or given a small watermark. Two picture fingerprints and the shape have to match, then a block-by-block comparison has to agree. Burst shots where the subject moved, screenshots that share a layout, memes made from one template with different captions, and blank images don't count. Each set says how its copies differ.
 - **Videos** that were re-encoded, resized, letterboxed, trimmed or mirrored. Small thumbnails taken from across each video are lined up in time, and nearly every frame has to match in every part of the picture. Two different videos filmed in the same place don't count. If a video barely moves (a still picture with music), the app tells you to watch the copies before deciding.
 
-For look-alikes, the suggested keeper is the sharpest copy. Black bars around a video don't count toward sharpness. After that come the longest copy (an untrimmed video), the one that still has its date taken, and finally the oldest subfolder's copy.
+For look-alikes, the suggested keeper is the sharpest copy. Black bars around a video and frames around a photo don't count toward sharpness. After that come the longest copy (an untrimmed video), the one that still has its date taken, and finally the oldest subfolder's copy.
 
-Both look-alike checks are ported from PruneGuard's repost filter. Cropped or filtered photos are not detected.
+Both look-alike checks started from PruneGuard's repost filter. Photos cropped to cut away part of the picture (not just a border), heavy artistic filters, and videos rotated 90 degrees are not detected.
+
+Every card names the subfolder its copy is in, and marks the oldest subfolder in the set. The list of sets shows which subfolders each set spans.
 
 ## Which subfolder is older
 

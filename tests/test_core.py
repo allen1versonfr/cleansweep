@@ -41,7 +41,20 @@ def main() -> int:
         check(small in sets, "a resized, re-saved photo is a look-alike")
         check(keeper.get(small) == "2019 trip/beach.jpg", "look-alike photos: the full-size copy is suggested")
 
+        sunset = next((g for (k, fs), g in sets.items() if k == "similar" and "2019 trip/sunset.jpg" in fs), None)
+        got = {rel(m[0]) for m in sunset.members} if sunset else set()
+        want = {"2019 trip/sunset.jpg"} | {f"2024 backup/sunset_{x}" for x in
+                                           ("rotated.jpg", "selfie.jpg", "framed.jpg", "screenshot.png", "bright.jpg",
+                                            "resaved.png")}
+        check(got == want, f"rotated, mirrored, framed, screenshot, brightened and re-saved copies are one set "
+                           f"(missing {sorted(want - got)}, extra {sorted(got - want)})")
+        if sunset:
+            for word in ("rotated", "mirrored", "borders", "brightness"):
+                check(word in sunset.detail, f"photo set says how copies differ: {word} ({sunset.detail})")
+            check("2019 trip/sunset.jpg" == rel(sunset.members[0][0]), "the original, not a framed copy, is suggested")
+
         all_rel = {rel(m[0]) for g in res.groups for m in g.members}
+        check(not {"2019 trip/burst_1.jpg", "2024 backup/burst_2.jpg"} & all_rel, "burst shots of one scene: no match")
         check(not {"2019 trip/meme1.png", "2024 backup/meme2.png"} & all_rel, "same template, different caption: no match")
         check(not {"2019 trip/blank1.png", "2024 backup/blank2.png"} & all_rel, "blank images: no match")
 

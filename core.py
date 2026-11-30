@@ -28,6 +28,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
+
 import videomatch
 
 try:
@@ -221,44 +223,83 @@ def find_exact(files: list[Path], meta: dict[Path, Meta], progress=None) -> list
 # ---------------------------------------------------------------- look-alike photos (from PruneGuard)
 
 _TRANSPOSE = {2: [0], 3: [3], 4: [1], 5: [0, 2], 6: [4], 7: [0, 4], 8: [2]}  # EXIF orientation -> Image.Transpose ops
+# The eight ways a copy can be turned or flipped (None = as is, else an Image.Transpose op). Checked so a photo
+# rotated in an editor (pixels turned, no EXIF flag) or mirrored by a selfie camera still matches.
+_TURNS = {None: set(), 0: {"mirrored"}, 2: {"rotated"}, 3: {"rotated"}, 4: {"rotated"},
+          1: {"rotated", "mirrored"}, 5: {"rotated", "mirrored"}, 6: {"rotated", "mirrored"}}
+_DCT_M = np.array(_DCT)
+BORDER_TOL = 24       # a border row or column: every pixel within this of the corner colour
+SAME_PIXELS = "same pixels, only the file info differs"
+_PHOTO_ORDER = [SAME_PIXELS, "resized or re-saved", "rotated", "mirrored", "borders added or cut",
+                "colours, brightness or a small mark edited"]
+
+
+def _trim(g):
+    """Cut plain borders (black bars, white frames, padding) off a grayscale picture, judged from two corners.
+    Returns the crop box, or None to leave it alone: when that would cut away more than 60% (a dark photo isn't
+    a border) or only a hairline (JPEG noise)."""
+    w, h = g.size
+    box = (0, 0, w, h)
+    for cx, cy in ((0, 0), (w - 1, h - 1)):
+        x0, y0, x1, y1 = box
+        bg = g.getpixel((min(max(cx, x0), x1 - 1), min(max(cy, y0), y1 - 1)))
+        part = g.crop(box)
+        mask = ImageChops.difference(part, Image.new("L", part.size, bg)).point(lambda v: 255 if v > BORDER_TOL else 0)
+        bb = mask.getbbox()
+        if bb:
+            box = (x0 + bb[0], y0 + bb[1], x0 + bb[2], y0 + bb[3])
+    if (box[2] - box[0]) * (box[3] - box[1]) < 0.4 * w * h:
+        return None
+    if box[0] <= w * .015 and box[1] <= h * .015 and box[2] >= w * .985 and box[3] >= h * .985:
+        return None
+    return box
+
+
+def _picture(path: Path, side: int, orientation: int, mode: str = "L"):
+    """The picture upright, plain borders trimmed, at about `side` pixels (JPEGs decode at a fraction of full
+    size). Returns (picture, share of the image left after trimming)."""
+    with Image.open(path) as img:
+        img.draft("RGB" if mode == "RGB" else "L", (side * 2, side * 2))
+        g = img.convert(mode)
+    for op in _TRANSPOSE.get(orientation, []):
+        g = g.transpose(Image.Transpose(op))
+    box = _trim(g if mode == "L" else g.convert("L"))
+    if not box:
+        return g, 1.0
+    return g.crop(box), (box[2] - box[0]) * (box[3] - box[1]) / (g.width * g.height)
 
 
 def _gray(path: Path, side: int, orientation: int):
-    """The picture in grayscale, upright, at about `side` pixels. JPEGs decode at a fraction of full size."""
-    with Image.open(path) as img:
-        img.draft("L", (side * 2, side * 2))
-        g = img.convert("L")
-    for op in _TRANSPOSE.get(orientation, []):
-        g = g.transpose(Image.Transpose(op))
-    return g
+    return _picture(path, side, orientation)
+
+
+def _bits(flags) -> int:
+    return int("".join("1" if f else "0" for f in flags), 2)
+
+
+def _hashes(g):
+    """(64-bit DCT hash, 256-bit gradient hash, aspect ratio) of a prepared grayscale picture."""
+    a = np.asarray(g.resize((32, 32), Image.LANCZOS), dtype=np.float64)
+    co = (_DCT_M @ a @ _DCT_M.T).ravel()  # [v][u]: v from rows (y), u from columns (x)
+    med = np.sort(co[1:])[31]
+    d = np.asarray(g.resize((17, 16), Image.LANCZOS), dtype=np.int16)
+    return _bits(co > med), _bits((d[:, :-1] > d[:, 1:]).ravel()), g.width / g.height
 
 
 def image_features(path: Path, m: Meta):
-    """(64-bit DCT hash, 256-bit gradient hash, aspect ratio), or None if unreadable or nearly blank
-    (blank or single-colour pictures would all look alike)."""
+    """{turn: (DCT hash, gradient hash, aspect)} for the picture as is and turned or flipped every way, or None
+    if unreadable or nearly blank (blank or single-colour pictures would all look alike)."""
     if Image is None or not m.width or not m.height:
         return None
     try:
-        g = _gray(path, 128, m.orientation)
-        a = list(g.resize((32, 32), Image.LANCZOS).getdata())
-        d = list(g.resize((17, 16), Image.LANCZOS).getdata())
+        g, kept = _gray(path, 128, m.orientation)
+        if kept < 1:
+            m.picture_pixels = int((m.width or 0) * (m.height or 0) * kept)  # a frame added isn't more picture
+        if np.asarray(g.resize((32, 32), Image.LANCZOS), dtype=np.float64).std() < 6:
+            return None
+        return {t: _hashes(g if t is None else g.transpose(Image.Transpose(t))) for t in _TURNS}
     except Exception:
         return None
-    mean = sum(a) / len(a)
-    if (sum((v - mean) ** 2 for v in a) / len(a)) ** .5 < 6:
-        return None
-    rows = [a[k * 32:(k + 1) * 32] for k in range(32)]
-    tmp = [[sum(_DCT[u][x] * rows[y][x] for x in range(32)) for u in range(8)] for y in range(32)]
-    co = [sum(_DCT[v][y] * tmp[y][u] for y in range(32)) for v in range(8) for u in range(8)]
-    med = sorted(co[1:])[31]
-    ph = 0
-    for c in co:
-        ph = (ph << 1) | (c > med)
-    dh = 0
-    for r in range(16):
-        for c in range(16):
-            dh = (dh << 1) | (d[r * 17 + c] > d[r * 17 + c + 1])
-    return ph, dh, m.width / m.height
 
 
 def looks_alike(f1, f2) -> bool:
@@ -269,25 +310,104 @@ def looks_alike(f1, f2) -> bool:
     return (p1 ^ p2).bit_count() <= NEAR_PH_MAX and (d1 ^ d2).bit_count() <= NEAR_DH_MAX
 
 
-def pixel_difference(p1: Path, m1: Meta, p2: Path, m2: Meta) -> int | None:
-    """Step 2: the biggest difference in any small block after shrinking both to the same size. Each pixel only
-    needs a match within one pixel of the same spot, so resizing and re-encoding barely register, while different
-    text, faces or captions stand out. None if either can't be read."""
-    try:
-        a = _gray(p1, PIXEL_SIZE, m1.orientation).resize((PIXEL_SIZE, PIXEL_SIZE), Image.BOX)
-        b = _gray(p2, PIXEL_SIZE, m2.orientation).resize((PIXEL_SIZE, PIXEL_SIZE), Image.BOX)
+def _block_diff(a, b) -> int:
+    """The biggest difference in any small block. Each pixel only needs a match within one pixel of the same spot,
+    so resizing and re-encoding barely register, while different text, faces or captions stand out."""
+    def miss(x, y):
+        return ImageChops.lighter(ImageChops.subtract(x, y.filter(ImageFilter.MaxFilter(3))),
+                                  ImageChops.subtract(y.filter(ImageFilter.MinFilter(3)), x))
+    diff = ImageChops.lighter(miss(a, b), miss(b, a))
+    return max(diff.resize((PIXEL_GRID, PIXEL_GRID), Image.BOX).getdata())
 
-        def miss(x, y):
-            return ImageChops.lighter(ImageChops.subtract(x, y.filter(ImageFilter.MaxFilter(3))),
-                                      ImageChops.subtract(y.filter(ImageFilter.MinFilter(3)), x))
-        diff = ImageChops.lighter(miss(a, b), miss(b, a))
-        return max(diff.resize((PIXEL_GRID, PIXEL_GRID), Image.BOX).getdata())
+
+EDIT_BAD_MAX = 3      # edited copies: blocks (of 576) allowed to disagree, for a small watermark or mark
+
+
+def _blocks(x):
+    """192x192 array -> 576 rows of the 64 pixels in each 8x8 block."""
+    return x.reshape(24, 8, 24, 8).swapaxes(1, 2).reshape(576, 64)
+
+
+def _corr(x, y) -> float:
+    sx, sy = x.std(), y.std()
+    if max(sx, sy) < 4:
+        return 1.0   # plain in both
+    if min(sx, sy) < 1.5:
+        return -1.0  # detail in one, plain in the other
+    return float(np.corrcoef(x, y)[0, 1])
+
+
+def edited_blocks(a, b) -> int:
+    """How many 8x8 blocks of two 192x192 colour pictures don't share the same shapes. Brightness, contrast,
+    saturation and black-and-white edits keep every block's shapes, so they score 0; a moved subject, a new
+    caption or a different photo doesn't. A block agrees when its brightness pattern lines up, or when one colour
+    channel does once pixels clipped to pure white or black by the edit (in only one copy) are left out."""
+    A = np.asarray(a, dtype=np.float64)
+    B = np.asarray(b, dtype=np.float64)
+    lum = [_blocks(X @ [.299, .587, .114]) for X in (A, B)]
+    chans = []
+    for c in range(3):
+        ca = (A[..., c] >= 245) | (A[..., c] <= 8)
+        cb = (B[..., c] >= 245) | (B[..., c] <= 8)
+        chans.append((_blocks(A[..., c]), _blocks(B[..., c]), _blocks(~(ca ^ cb))))
+    bad = 0
+    for i in range(576):
+        if _corr(lum[0][i], lum[1][i]) >= 0.6:
+            continue
+        if not any(v[i].sum() >= 16 and _corr(x[i][v[i]], y[i][v[i]]) >= 0.6 for x, y, v in chans):
+            bad += 1
+            if bad > EDIT_BAD_MAX:
+                break
+    return bad
+
+
+def _same_pixels(p1: Path, p2: Path) -> bool:
+    with Image.open(p1) as a, Image.open(p2) as b:
+        return a.size == b.size and a.convert("RGB").tobytes() == b.convert("RGB").tobytes()
+
+
+def compare_photos(p1: Path, m1: Meta, p2: Path, m2: Meta, turn=None) -> tuple[int, set[str]] | None:
+    """Step 2: shrink both to the same size (p1 turned by `turn`) and compare block by block, as they are and, if
+    that fails, with brightness evened out. Returns (difference, how the copies differ), or None if they aren't
+    the same picture or one can't be read."""
+    try:
+        a, kept1 = _picture(p1, PIXEL_SIZE, m1.orientation, "RGB")
+        b, kept2 = _picture(p2, PIXEL_SIZE, m2.orientation, "RGB")
+        if turn is not None:
+            a = a.transpose(Image.Transpose(turn))
+        a = a.resize((PIXEL_SIZE, PIXEL_SIZE), Image.BOX)
+        b = b.resize((PIXEL_SIZE, PIXEL_SIZE), Image.BOX)
+        how = set(_TURNS[turn])
+        diff = _block_diff(a.convert("L"), b.convert("L"))
+        if diff > PIXEL_MAX:
+            if edited_blocks(a, b) > EDIT_BAD_MAX:
+                return None
+            how.add("colours, brightness or a small mark edited")
+        if (kept1 < 1) != (kept2 < 1) or abs(kept1 - kept2) > .03:
+            how.add("borders added or cut")
+        if (m1.width or 0) * (m1.height or 0) != (m2.width or 0) * (m2.height or 0):
+            how.add("resized or re-saved")
+        if not how:
+            how.add(SAME_PIXELS if _same_pixels(p1, p2) else "resized or re-saved")
+        return diff, how
     except Exception:
         return None
 
 
-def find_similar(images: list[Path], meta: dict[Path, Meta], progress=None) -> list[tuple[list[Path], int]]:
-    """Groups of look-alike photos, each with the worst pixel difference found inside it."""
+def pixel_difference(p1: Path, m1: Meta, p2: Path, m2: Meta) -> int | None:
+    """The block difference of two photos as they are, or None if they aren't the same picture."""
+    r = compare_photos(p1, m1, p2, m2)
+    return r[0] if r else None
+
+
+def photo_label(how: set[str]) -> str:
+    if len(how) > 1:
+        how = how - {SAME_PIXELS}
+    return ", ".join(x for x in _PHOTO_ORDER if x in how) or "resized or re-saved"
+
+
+def find_similar(images: list[Path], meta: dict[Path, Meta], progress=None) -> list[tuple[list[Path], int, str]]:
+    """Groups of look-alike photos, each with the worst pixel difference found inside it and how they differ."""
     feats = {}
     for i, p in enumerate(images, 1):
         if progress and (i % 20 == 0 or i == len(images)):
@@ -296,20 +416,31 @@ def find_similar(images: list[Path], meta: dict[Path, Meta], progress=None) -> l
         if f:
             feats[p] = f
 
+    # Every photo is indexed as is; each is then looked up turned every way, so a turned copy finds its original.
     buckets = defaultdict(list)
-    for p, (ph, _, _) in feats.items():
+    for p, f in feats.items():
         for idx, (shift, bits) in enumerate(_CHUNKS):
-            buckets[(idx, (ph >> shift) & ((1 << bits) - 1))].append(p)
-    pairs = set()
-    for members in buckets.values():
-        for i in range(len(members)):
-            for j in range(i + 1, len(members)):
-                a, b = members[i], members[j]
-                if a != b and looks_alike(feats[a], feats[b]):
-                    pairs.add((a, b) if str(a) < str(b) else (b, a))
+            buckets[(idx, (f[None][0] >> shift) & ((1 << bits) - 1))].append(p)
+    pairs: dict[tuple[Path, Path], object] = {}  # (a, b) -> how to turn a to match b; "as is" wins
+    for a, f in feats.items():
+        for turn, fa in f.items():
+            seen = set()
+            for idx, (shift, bits) in enumerate(_CHUNKS):
+                for b in buckets.get((idx, (fa[0] >> shift) & ((1 << bits) - 1)), ()):
+                    if b == a or b in seen:
+                        continue
+                    seen.add(b)
+                    if not looks_alike(fa, feats[b][None]):
+                        continue
+                    if turn is None:
+                        key = (a, b) if str(a) < str(b) else (b, a)
+                        pairs[key] = None
+                    elif (b, a) not in pairs and (a, b) not in pairs:
+                        pairs[(a, b)] = turn
 
     parent = {p: p for p in feats}
     worst: dict[Path, int] = {}
+    hows: dict[Path, set[str]] = {}
 
     def find(x):
         while parent[x] != x:
@@ -317,23 +448,25 @@ def find_similar(images: list[Path], meta: dict[Path, Meta], progress=None) -> l
             x = parent[x]
         return x
 
-    for i, (a, b) in enumerate(sorted(pairs, key=str), 1):
+    for i, ((a, b), turn) in enumerate(sorted(pairs.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))), 1):
         if progress:
             progress("Checking look-alike photos", i, len(pairs))
-        diff = pixel_difference(a, meta[a], b, meta[b])
-        if diff is None or diff > PIXEL_MAX:
+        r = compare_photos(a, meta[a], b, meta[b], turn)
+        if r is None:
             continue
         ra, rb = find(a), find(b)
+        w = max(worst.get(ra, 0), worst.get(rb, 0), r[0])
+        h = hows.get(ra, set()) | hows.get(rb, set()) | r[1]
         if ra != rb:
             parent[ra] = rb
-            worst[rb] = max(worst.get(ra, 0), worst.get(rb, 0), diff)
-        else:
-            worst[ra] = max(worst.get(ra, 0), diff)
+            worst.pop(ra, None)
+            hows.pop(ra, None)
+        worst[rb], hows[rb] = w, h
 
     groups = defaultdict(list)
     for p in feats:
         groups[find(p)].append(p)
-    return [(g, worst.get(root, 0)) for root, g in groups.items() if len(g) > 1]
+    return [(g, worst.get(root, 0), photo_label(hows.get(root, set()))) for root, g in groups.items() if len(g) > 1]
 
 
 # ---------------------------------------------------------------- folders, keepers, results
@@ -443,8 +576,8 @@ def scan(root: Path, all_files: bool = False, similar: bool = True, progress=Non
     # One file per distinct picture or video: identical copies are already handled above.
     distinct = [p for p in files if exact_of.get(p, [p])[0] == p]
     if similar and Image is not None:
-        for g, diff in find_similar([p for p in distinct if meta[p].kind == "image"], meta, progress):
-            add_similar(g, pixel_diff=diff)
+        for g, diff, how in find_similar([p for p in distinct if meta[p].kind == "image"], meta, progress):
+            add_similar(g, pixel_diff=diff, detail=how)
     if similar and videomatch.available():
         groups_v, picture = videomatch.find_same_videos([p for p in distinct if meta[p].kind == "video"], progress)
         for p, px in picture.items():
@@ -460,14 +593,14 @@ def scan(root: Path, all_files: bool = False, similar: bool = True, progress=Non
 
 def describe(g: Group, res: ScanResult, files: list[Path] | None = None) -> str:
     files = files or [m[0] for m in g.members]
-    folders = {res.owner[p] for p in files}
-    where = "different subfolders" if len(folders) > 1 else "the same subfolder"
+    folders = sorted({res.owner[p] for p in files}, key=lambda s: res.ages[s])
+    names = [f.name for f in folders]
+    if len(names) == 1:
+        where = f"the same subfolder, {names[0]}"
+    else:
+        where = f"{len(names)} subfolders: " + ", ".join(names[:-1]) + " and " + names[-1]
     if g.kind == "exact":
         return f"{len(files)} identical copies in {where}"
     if res.meta[files[0]].kind == "video":
         return f"{len(files)} videos in {where}: {g.detail}. Check before merging."
-    sizes = sorted({(res.meta[p].width, res.meta[p].height) for p in files}, reverse=True)
-    extra = ""
-    if len(sizes) > 1:
-        extra = ", sizes " + " vs ".join(f"{w}x{h}" for w, h in sizes)
-    return f"{len(files)} look-alike photos in {where} (resized or re-saved{extra}). Check before merging."
+    return f"{len(files)} look-alike photos in {where}: {g.detail or 'resized or re-saved'}. Check before merging."

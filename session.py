@@ -66,8 +66,9 @@ class Session:
         sets = []
         for i, g in enumerate(self.groups):
             files = g.files()
+            subs = sorted({res.owner[p] for p in files}, key=lambda s: res.ages[s])
             sets.append({"index": i, "kind": g.kind, "media": res.meta[g.members[0][0]].kind, "count": len(files),
-                         "first": files[0].name if files else "", "savings": self.savings(g),
+                         "first": files[0].name if files else "", "subs": [s.name for s in subs], "savings": self.savings(g),
                          "result": self.results.get(i, {}).get("action"), "live": len(files) >= 2})
         exact = [g for g in self.groups if g.kind == "exact"]
         return {"root": str(res.root), "files": len(res.owner), "folders": len(res.ages), "sets": sets,
@@ -82,6 +83,8 @@ class Session:
         keep = res.suggested(files, g.kind) if len(files) >= 2 else (files[0] if files else None)
         px = [res.meta[p].pixels for p in files]
         unique_best = bool(px) and px.count(max(px)) == 1
+        subs = {res.owner[p] for p in files}
+        oldest = min(subs, key=lambda s: res.ages[s]) if len(subs) > 1 else None
         out = []
         for p in files:
             m = res.meta[p]
@@ -90,7 +93,7 @@ class Session:
             out.append({
                 "path": str(p), "rel": rel, "name": p.name,
                 "sub": sub.name, "inner": rel[len(sub.name) + 1:],
-                "sub_date": res.ages[sub][0],
+                "sub_date": res.ages[sub][0], "oldest_sub": sub == oldest,
                 "kind": m.kind, "size": m.size, "width": m.width, "height": m.height,
                 "bars": bool(m.picture_pixels and m.width and m.height and m.picture_pixels < m.width * m.height * 0.97),
                 "duration": m.duration, "taken": m.taken, "camera": m.camera, "mtime": m.mtime,

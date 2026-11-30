@@ -67,6 +67,25 @@ def build(root: Path) -> Path:
         d.rectangle((0, 1000, 1600, 1200), fill="white")
         d.text((40, 1040), text, fill="black", font_size=110)
         m.save(folder / name)                                                # same template: not a match
+    # Harder look-alikes of one photo, each the way people really end up with copies.
+    b = photo(11)
+    b.save(old / "sunset.jpg", quality=92)
+    b.transpose(Image.Transpose.ROTATE_90).save(new / "sunset_rotated.jpg", quality=88)       # rotated in an editor
+    b.transpose(Image.Transpose.FLIP_LEFT_RIGHT).save(new / "sunset_selfie.jpg", quality=88)  # mirrored
+    framed = Image.new("RGB", (1800, 1400), "white")
+    framed.paste(b, (100, 100))
+    framed.save(new / "sunset_framed.jpg", quality=88)                                       # white frame added
+    bars = Image.new("RGB", (1600, 1800), "black")
+    bars.paste(b, (0, 300))
+    bars.save(new / "sunset_screenshot.png")                                                 # phone screenshot bars
+    np_b = np.asarray(b, dtype=np.float32)
+    Image.fromarray(np.clip(np_b * 1.25 + 20, 0, 255).astype(np.uint8)).save(new / "sunset_bright.jpg", quality=90)
+    b.save(new / "sunset_resaved.png")                                                       # same pixels, new file
+    # Burst shots: the same scene with the subject moved. Must not match.
+    for n, x in ((1, 300), (2, 900)):
+        shot = photo(21)
+        ImageDraw.Draw(shot).ellipse((x, 400, x + 380, 780), fill=(240, 30, 30))
+        shot.save((old if n == 1 else new) / f"burst_{n}.jpg", quality=92)
     Image.new("RGB", (500, 500), "black").save(old / "blank1.png")
     Image.new("RGB", (400, 400), "black").save(new / "blank2.png")          # blank: not a match
 

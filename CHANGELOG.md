@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.3.0] - 2026-11-30
+
+Sharper look-alike detection, and clearer subfolders.
+
+- Photos rotated or flipped in an editor are now found, including selfie-mirrored copies.
+- Copies with a frame, padding or screenshot bars around them are found. The frame doesn't make a copy look sharper when the keeper is suggested.
+- Copies edited for brightness, contrast, colour or black and white, or given a small watermark, are found. Burst shots where the subject moved still aren't matched.
+- A re-saved copy with exactly the same pixels says so.
+- Each set says how its copies differ, for example "rotated, borders added or cut".
+- Every card starts with the subfolder its copy is in and marks the oldest one. The set list and the set's note name the subfolders too.
+
 ## [1.2.0] - 2026-11-30
 
 Updates from inside the app.

@@ -205,7 +205,8 @@ function renderSetList() {
                                onclick: () => openSet(s.index) },
       el("span", { class: "n", text: `Set ${s.index + 1}` }),
       el("span", { class: "st" + (s.result === "merged" ? " merged" : ""), text: status }),
-      el("span", { class: "what", text: what }));
+      el("span", { class: "what", text: what }),
+      el("span", { class: "subs", text: s.subs.join(", ") }));
     list.append(el("li", { class: s.live ? "" : "gone" }, btn));
   });
   list.querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest" });
@@ -261,7 +262,11 @@ function card(f, n) {
     img,
     el("label", { class: "pick" }, radio, `${n + 1}. Keep this`,
        el("span", { class: "fate", text: "" })),
-    el("div", { class: "path" }, el("span", { class: "sub", text: f.sub }), el("span", { class: "rest", text: "\\" + f.inner })),
+    el("div", { class: "from" },
+      el("span", { class: "from-label", text: "Subfolder" }),
+      el("span", { class: "from-name", text: f.sub }),
+      f.oldest_sub ? el("span", { class: "badge", text: "Oldest" }) : null),
+    el("div", { class: "inner", title: f.rel, text: f.inner }),
     facts,
     el("div", { class: "card-actions" },
       el("button", { type: "button", class: "btn small", text: "Open", onclick: stop(() => api().open_file(f.path)) }),

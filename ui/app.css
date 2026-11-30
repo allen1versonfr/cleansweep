@@ -165,6 +165,7 @@ main:focus { outline: none; }
 .sets li button:hover { background: var(--raised); }
 .sets li button[aria-current="true"] { background: var(--accent-soft); }
 .sets .n { font-weight: 600; }
+.sets .subs { grid-column: 1 / -1; color: var(--tx1); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sets .what { grid-column: 1 / -1; color: var(--tx2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sets .st { font-size: 12px; font-weight: 600; color: var(--tx2); }
 .sets .st.merged { color: var(--accent); }
@@ -216,9 +217,15 @@ main:focus { outline: none; }
 .pick .fate { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--tx2); }
 .card.keep .fate { color: var(--accent); font-weight: 600; }
 
-.path { padding: 6px 12px 0; overflow-wrap: anywhere; }
-.path .sub { font-weight: 600; color: var(--tx0); }
-.path .rest { color: var(--tx1); }
+/* Which subfolder a copy lives in is the deciding fact for merging, so it reads first, at body size. */
+.from { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; padding: 8px 12px 0; }
+.from-label { font-size: 12px; color: var(--tx2); }
+.from-name { font-size: 15px; font-weight: 600; color: var(--tx0); overflow-wrap: anywhere; }
+.badge {
+  font-size: 12px; font-weight: 600; padding: 1px 7px; border-radius: 6px;
+  background: var(--accent-soft); color: var(--accent);
+}
+.inner { padding: 2px 12px 0; font-size: 13px; color: var(--tx1); overflow-wrap: anywhere; }
 
 .facts { margin: 8px 12px 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 13px; }
 .facts dt { color: var(--tx2); }
