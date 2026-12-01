@@ -132,6 +132,18 @@ def build(root: Path) -> Path:
     o.crop((200, 150, 452, 318)).resize((210, 140)).save(new / "harbour_tiny.jpg", quality=85, exif=shot)  # 2%
     o2 = scene(36)                                                                         # taken the same second,
     o2.save(new / "harbour_next.jpg", quality=92, exif=shot)                               # different photo
+    # Copies that each cut a different area, and a copy with a username watermark in the corner.
+    lake = scene(37)
+    lake.crop((0, 0, 1700, 1140)).save(old / "lake_a.jpg", quality=90)
+    lake.crop((90, 60, 1800, 1200)).convert("L").convert("RGB").save(new / "lake_b.jpg", quality=85)  # also B&W
+    park = scene(38)
+    park.save(old / "park.jpg", quality=92)
+    marked = park.resize((900, 600))
+    ImageDraw.Draw(marked).text((640, 560), "@someone.page", fill="white", font_size=26)
+    marked.save(new / "park_marked.jpg", quality=85)
+    stuck = park.copy()
+    ImageDraw.Draw(stuck).rectangle((700, 450, 1100, 750), fill=(30, 200, 40))  # a sticker in the middle
+    stuck.save(new / "park_sticker.jpg", quality=90)
     pano = scene(32, 2700, 1200)
     pano.crop((0, 0, 1800, 1200)).save(old / "pano_left.jpg", quality=90)                # overlapping halves of a
     pano.crop((900, 0, 2700, 1200)).save(new / "pano_right.jpg", quality=90)             # panorama: not a crop

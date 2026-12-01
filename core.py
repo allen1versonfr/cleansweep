@@ -14,8 +14,9 @@ Two kinds of match:
     too, so screenshots sharing a layout and memes on one template don't match.
     Videos: see videomatch.py.
 
-Nothing is deleted. Removed copies are moved into <root>/_duplicates/, keeping
-their original relative path.
+Removed copies go to the Windows Recycle Bin, so any of them can be restored. On a
+drive without one (a USB stick, a network drive) they're moved into <root>/_duplicates/
+instead, keeping their relative path, because Windows would otherwise delete them for good.
 """
 
 import datetime
@@ -32,6 +33,7 @@ import numpy as np
 
 import cache as cachelib
 import cropmatch
+import recycle
 import videomatch
 
 try:
@@ -412,7 +414,7 @@ def _corr(x, y) -> float:
     return float(np.corrcoef(x, y)[0, 1])
 
 
-def edited_blocks(a, b) -> int:
+def edited_blocks(a, b, where: bool = False):
     """How many 8x8 blocks of two 192x192 colour pictures don't share the same shapes. Brightness, contrast,
     saturation and black-and-white edits keep every block's shapes, so they score 0; a moved subject, a new
     caption or a different photo doesn't. A block agrees when its brightness pattern lines up, or when one colour
@@ -425,15 +427,45 @@ def edited_blocks(a, b) -> int:
         ca = (A[..., c] >= 245) | (A[..., c] <= 8)
         cb = (B[..., c] >= 245) | (B[..., c] <= 8)
         chans.append((_blocks(A[..., c]), _blocks(B[..., c]), _blocks(~(ca ^ cb))))
-    bad = 0
+    bad = []
     for i in range(576):
         if _corr(lum[0][i], lum[1][i]) >= 0.6:
             continue
         if not any(v[i].sum() >= 16 and _corr(x[i][v[i]], y[i][v[i]]) >= 0.6 for x, y, v in chans):
-            bad += 1
-            if bad > EDIT_BAD_MAX:
+            bad.append(i)
+            if not where and len(bad) > EDIT_BAD_MAX:
                 break
-    return bad
+    return bad if where else len(bad)
+
+
+MARK_MAX, MARK_EDGE, MARK_LONG, MARK_SHORT = 24, 5, 10, 6  # a watermark, in 8x8 blocks of a 24x24 grid
+
+
+def watermark_only(bad: list[int]) -> bool:
+    """Differences that look like a watermark or username added to one copy: one small patch (at most 10 blocks
+    by 6, at most 24 blocks, about 4%) near an edge, where people put them, plus at most EDIT_BAD_MAX stray blocks
+    elsewhere (re-encoding noise). Real ones measured 7 by 2 in a corner. A caption across the width, a sticker in
+    the middle or a subject that moved doesn't fit."""
+    if not bad or len(bad) > MARK_MAX + EDIT_BAD_MAX:
+        return False
+    g = PIXEL_SIZE // 8
+    cells = {(i // g, i % g) for i in bad}
+    # Only blocks in the band along the edges can be part of a watermark; anything further in is a stray.
+    near_edge = {(r, c) for r, c in cells if min(r, c, g - 1 - r, g - 1 - c) < MARK_EDGE}
+    for tall, wide in ((MARK_SHORT, MARK_LONG), (MARK_LONG, MARK_SHORT)):
+        for r0 in range(g - tall + 1):
+            for c0 in range(g - wide + 1):
+                inside = sum(r0 <= r < r0 + tall and c0 <= c < c0 + wide for r, c in near_edge)
+                if inside <= MARK_MAX and len(cells) - inside <= EDIT_BAD_MAX:
+                    return True
+    return False
+
+
+def _inner(bad: list[int]) -> list[int]:
+    """Bad blocks off the outermost ring: where two lined-up regions meet their crop edges, a pixel of difference
+    in where each was cut shows up as a whole strip of mismatched blocks."""
+    g = PIXEL_SIZE // 8
+    return [i for i in bad if 0 < i // g < g - 1 and 0 < i % g < g - 1]
 
 
 def _same_pixels(p1: Path, p2: Path) -> bool:
@@ -450,12 +482,17 @@ def _same_picture(a, b) -> tuple[int, bool] | None:
     diff = _block_diff(a.convert("L"), b.convert("L"))
     if diff <= PIXEL_MAX:
         return diff, False
-    if edited_blocks(a, b) <= EDIT_BAD_MAX:
+    bad = edited_blocks(a, b, where=True)
+    if len(bad) <= EDIT_BAD_MAX or watermark_only(bad):
         return diff, True
     return None
 
 
 CROP_EDIT_MAX = 16    # edited crops, after their colours are matched: real ones measured 1-14, wrong ones 27+
+OVERLAP_MIN = 0.7     # copies that each cut a different area must still share this much of both pictures
+STRONG_INLIERS = 150  # ORB points agreeing on one alignment: then only grain may differ (see compare_region)
+GRAIN_BAD_MAX = 24    # blocks allowed to differ, compared blurred, for such strongly aligned copies
+GRAIN_DIFF_MAX = 24   # and the most any block's brightness may change (grain edits 10 at most, a sticker 65)
 
 
 def _colours_like(src, ref):
@@ -471,14 +508,41 @@ def _colours_like(src, ref):
     return Image.fromarray(out)
 
 
+def _grain_only(a, b) -> bool:
+    """Two lined-up PIXEL_SIZE-square pictures that differ only in grain (denoised or sharpened): compared slightly
+    blurred, few blocks disagree in shape, and none changed much in brightness once colours are matched. Grain edits
+    measured at most 10 levels; a sticker over the photo 65."""
+    soft = lambda im: im.filter(ImageFilter.GaussianBlur(2))  # noqa: E731
+    sa, sb = soft(a), soft(b)
+    if len(_inner(edited_blocks(sa, sb, where=True))) > GRAIN_BAD_MAX:
+        return False
+    d = np.abs(np.asarray(_colours_like(sa, sb).convert("L"), float) - np.asarray(sb.convert("L"), float))
+    g = PIXEL_SIZE // 8
+    per_block = _blocks(d).mean(1).reshape(g, g)[1:-1, 1:-1]
+    return float(per_block.max()) <= GRAIN_DIFF_MAX
+
+
 def compare_crop(small: Path, ms: Meta, big: Path, mb: Meta, box) -> tuple[int, set[str]] | None:
     """Is `small` the part of `big` inside `box` (0-1 coordinates of big, untrimmed: a crop can cut a frame)?"""
+    r = compare_region(small, ms, (0.0, 0.0, 1.0, 1.0), big, mb, box)
+    return (r[0], r[1] | {"cropped"}) if r else None
+
+
+def _side_for(box) -> int:
+    """How big to load a photo so the region `box` still has about twice PIXEL_SIZE pixels of detail."""
+    return min(6000, round(PIXEL_SIZE * 2 / max(0.01, min(box[2] - box[0], box[3] - box[1]))))
+
+
+def compare_region(pa: Path, ma: Meta, box_a, pb: Path, mb: Meta, box_b, strong: bool = False) -> tuple[int, set[str]] | None:
+    """Do the region `box_a` of photo a and `box_b` of photo b (0-1 coordinates, untrimmed) show the same picture?
+    The regions come from lining the photos up, so this covers crops (box_a the whole of a) and copies that each
+    cut a slightly different area. Before comparing, b's region is re-fitted to a's to the pixel."""
     try:
-        a, _ = _picture(small, PIXEL_SIZE * 2, ms.orientation, "RGB", trim=False)  # a crop's edge isn't a frame
-        # Load the big photo sharp enough that the cut-out region still has PIXEL_SIZE pixels of detail.
-        side = min(6000, round(PIXEL_SIZE * 2 / max(0.01, min(box[2] - box[0], box[3] - box[1]))))
-        b, _ = _picture(big, side, mb.orientation, "RGB", trim=False)
-        box, fit = cropmatch.refine(a.convert("L"), b.convert("L"), box)
+        a, _ = _picture(pa, _side_for(box_a), ma.orientation, "RGB", trim=False)  # a crop's edge isn't a frame
+        w, h = a.size
+        a = a.crop((round(box_a[0] * w), round(box_a[1] * h), round(box_a[2] * w), round(box_a[3] * h)))
+        b, _ = _picture(pb, _side_for(box_b), mb.orientation, "RGB", trim=False)
+        box, fit = cropmatch.refine(a.convert("L"), b.convert("L"), box_b)
         w, h = b.size
         b = b.crop((round(box[0] * w), round(box[1] * h), round(box[2] * w), round(box[3] * h)))
         # A small crop has little detail of its own: compare at half its size at most, so grain and JPEG noise
@@ -488,14 +552,21 @@ def compare_crop(small: Path, ms: Meta, big: Path, mb: Meta, box) -> tuple[int, 
         b = b.resize((n, n), Image.BOX).resize((PIXEL_SIZE, PIXEL_SIZE), Image.BILINEAR)
         diff = _block_diff(a.convert("L"), b.convert("L"))
         if diff <= PIXEL_MAX:
-            return diff, {"cropped"}
+            return diff, set()
         # Brightness or colour edited. A crop with full detail gets the same shape check as whole photos; a small
         # one, blurred up to size, would pass that by chance, so it gets the region's colours and must then line up
         # nearly as closely as an unedited crop.
-        if n == PIXEL_SIZE and edited_blocks(a, b) <= EDIT_BAD_MAX:
-            return diff, {"cropped", EDITED}
+        if n == PIXEL_SIZE:
+            bad = _inner(edited_blocks(a, b, where=True))
+            if len(bad) <= EDIT_BAD_MAX or watermark_only(bad):
+                return diff, {EDITED}
+            # Hundreds of points already agree on how the two line up, so only the grain differs: a dark photo
+            # denoised or sharpened in one copy. Compared slightly blurred, a real copy measured 18 blocks; burst
+            # shots of the same scene 48.
+            if strong and _grain_only(a, b):
+                return diff, {EDITED}
         diff = _block_diff(_colours_like(a, b).convert("L"), b.convert("L"))
-        return (diff, {"cropped", EDITED}) if diff <= CROP_EDIT_MAX else None
+        return (diff, {EDITED}) if diff <= CROP_EDIT_MAX else None
     except Exception:
         return None
 
@@ -633,11 +704,24 @@ def find_similar(images: list[Path], meta: dict[Path, Meta], progress=None,
                 progress("Checking cropped photos", i, len(cands))
             if find(a) == find(b):
                 continue
-            placed = cropmatch.place(orb[a], orb[b]) if a in orb and b in orb else None
-            if placed:
-                small, big = (a, b) if placed[0] == 0 else (b, a)
-                box = placed[2]
-            elif (a, b) in same_time:
+            lined = cropmatch.align(orb[a], orb[b]) if a in orb and b in orb else None
+            ov = cropmatch.overlap(lined[0], orb[a][2], orb[b][2]) if lined else None
+            if ov:
+                box_a, box_b, share_a, share_b = ov
+                inside_a, inside_b = share_a >= 0.97, share_b >= 0.97
+                # Most of both pictures, or one inside the other: overlapping halves of a panorama share far less.
+                if (inside_a or inside_b or min(share_a, share_b) >= OVERLAP_MIN) and min(share_a, share_b) >= cropmatch.CROP_MIN:
+                    r = compare_region(a, meta[a], box_a, b, meta[b], box_b, strong=lined[1] >= STRONG_INLIERS)
+                    if r:
+                        # Same framing, lined up: resized or re-saved. Otherwise at least one copy was cut.
+                        how = r[1] | ({"resized or re-saved"} if inside_a and inside_b else {"cropped"})
+                        if inside_a != inside_b:  # one is a crop of the other: it only shows part of the picture
+                            small, big, share = (a, b, share_b) if inside_a else (b, a, share_a)
+                            meta[small].shown = min(meta[small].shown or 1 << 62, int(meta[big].pixels * share))
+                        join(a, b, (r[0], how))
+                        continue
+            box = None
+            if (a, b) in same_time:
                 small, big = (a, b) if meta[a].pixels <= meta[b].pixels else (b, a)
                 try:
                     box = cropmatch.place_by_template(_picture(small, 600, meta[small].orientation, trim=False)[0],
@@ -832,6 +916,15 @@ def apply_dates(keep: Path, plan: dict, meta: Meta) -> dict:
         meta.mtime, meta.size = when, keep.stat().st_size
         done["mtime"] = plan["mtime"] is not None
     return done
+
+
+def remove_copy(root: Path, path: Path) -> str:
+    """Remove one duplicate: to the Recycle Bin ("recycled"), or, on a drive without one, into
+    <root>/_duplicates ("moved"). Never deleted outright."""
+    if recycle.can_recycle(path) and recycle.send(path):
+        return "recycled"
+    move_to_trash(root, path)
+    return "moved"
 
 
 def move_to_trash(root: Path, path: Path) -> None:

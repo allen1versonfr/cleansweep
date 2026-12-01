@@ -221,6 +221,9 @@ class Api:
         if Path(path).exists():
             subprocess.Popen(["explorer", "/select,", path])
 
+    def open_recycle_bin(self) -> None:
+        subprocess.Popen(["explorer", "shell:RecycleBinFolder"])
+
     def open_folder(self, path: str) -> None:
         if Path(path).is_dir():
             os.startfile(path)

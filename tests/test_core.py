@@ -65,6 +65,12 @@ def main() -> int:
             check("cropped" in sets[harbour].detail, f"photo set says the copies are cropped ({sets[harbour].detail})")
             check(keeper.get(harbour) == "2019 trip/harbour.jpg", "cropped copies: the whole picture is suggested")
 
+        lake = ("similar", frozenset({"2019 trip/lake_a.jpg", "2024 backup/lake_b.jpg"}))
+        check(lake in sets, "copies that each cut a different area (one also black and white) are one set")
+        park = next((fs for k, fs in sets if "2019 trip/park.jpg" in fs), frozenset())
+        check("2024 backup/park_marked.jpg" in park, "a smaller copy with a username watermark in the corner matches")
+        check("2024 backup/park_sticker.jpg" not in park, "a sticker over the middle of the photo: no match")
+
         all_rel = {rel(m[0]) for g in res.groups for m in g.members}
         check(not {"2019 trip/pano_left.jpg", "2024 backup/pano_right.jpg"} & all_rel, "overlapping panorama halves: no match")
         check(not {"2019 trip/logo_1.jpg", "2024 backup/logo_2.jpg"} & all_rel, "different photos with the same logo: no match")
@@ -110,6 +116,7 @@ def main() -> int:
         import time
         from session import Session
         s = Session()
+        s.remover = lambda r, p: (core.move_to_trash(r, p), "moved")[1]  # not the real Recycle Bin in tests
         s.start_scan(root, False, True)
         for _ in range(600):
             if s.state != "scanning":

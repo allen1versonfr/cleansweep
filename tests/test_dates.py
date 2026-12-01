@@ -83,6 +83,7 @@ def main() -> int:
         os.utime(new / "same copy.jpg", (taken + 86400, taken + 86400))
 
         s = Session()
+        s.remover = lambda r, p: (core.move_to_trash(r, p), "moved")[1]  # not the real Recycle Bin in tests
         s.start_scan(root, False, True)
         wait_scan(s)
         sets = {s.group(i)["kind"]: i for i in range(len(s.groups))}
@@ -101,7 +102,7 @@ def main() -> int:
         check(abs((core.read_meta(kept).taken or 0) - taken) < 1, "merging gives the kept copy the other copy's date taken")
         check(abs(kept.stat().st_mtime - taken) < 2, "and its modified date becomes that date too")
         check(any("added date taken" in line for line in r["lines"]), f"the merge says so ({r['lines'][0]})")
-        check(not (old / "small_original.jpg").exists(), "the other copy still moves to _duplicates")
+        check(not (old / "small_original.jpg").exists(), "the other copy is removed")
 
         ex_i = sets["exact"]
         files = s.group(ex_i)["files"]

@@ -287,7 +287,7 @@ function markKeeper() {
     c.querySelector("input").checked = keep;
     c.classList.toggle("keep", keep && live);
     c.classList.toggle("moves", !keep && live);
-    c.querySelector(".fate").textContent = !live ? "" : keep ? "Stays" : "Moves to _duplicates";
+    c.querySelector(".fate").textContent = !live ? "" : keep ? "Stays" : "Goes to the Recycle Bin";
   });
 }
 
@@ -631,7 +631,7 @@ function renderAuto() {
   $("auto-note").textContent = (o.similar_sets ? `${plural(o.similar_sets, "look-alike set")} are listed too but never merged here: use Review each set for those. ` : "") +
     `Kept copies are in the oldest subfolder.`;
   const btn = $("apply-all");
-  btn.textContent = dry() ? "Preview moving them (dry run)" : `Move ${copies(o.exact_copies)} to _duplicates`;
+  btn.textContent = dry() ? "Preview removing them (dry run)" : `Send ${copies(o.exact_copies)} to the Recycle Bin`;
   btn.disabled = !left.length;
   updateMergeButtons();
 
@@ -660,7 +660,7 @@ function renderAuto() {
 
 $("apply-all").addEventListener("click", async () => {
   const o = ui.overview;
-  if (!dry() && !confirm(`Move ${o.exact_copies} identical copies into _duplicates?`)) return;
+  if (!dry() && !confirm(`Send ${o.exact_copies} identical copies to the Recycle Bin?`)) return;
   const r = await api().merge_all_exact();
   if (!r.ok) { toast(r.error); return; }
   await loadOverview();
@@ -673,13 +673,18 @@ async function showSummary() {
   const s = await api().summary();
   show("summary");
   const moved = copies(s.moved);
-  $("sum-title").textContent = s.dry ? `Would move ${moved}, freeing ${size(s.freed)}` : `Moved ${moved}, freeing ${size(s.freed)}`;
+  $("sum-title").textContent = s.dry ? `Would remove ${moved} (${size(s.freed)})` : `Removed ${moved} (${size(s.freed)})`;
   const skipped = s.skipped ? ` ${plural(s.skipped, "set")} skipped.` : "";
+  const aside = s.moved - s.recycled;
   $("sum-text").textContent = s.dry
-    ? `Dry run: nothing was moved. ${plural(s.merged, "set")} merged.${skipped} Switch off Dry run to do it for real.`
+    ? `Dry run: nothing was removed. ${plural(s.merged, "set")} merged.${skipped} Switch off Dry run to do it for real.`
     : s.moved
-      ? `They're in ${s.trash}. Check them, then delete that folder yourself.${skipped}`
+      ? (s.recycled ? `They're in the Recycle Bin, so any of them can be restored. The space is freed when you empty it.` : "") +
+        (aside ? ` ${copies(aside)} ${aside === 1 ? "was" : "were"} on a drive without a Recycle Bin, so ${aside === 1 ? "it's" : "they're"} in ${s.trash}: delete that folder once you've checked ${aside === 1 ? "it" : "them"}.` : "") +
+        skipped
       : `Nothing has been merged yet.${skipped}`;
+  $("open-bin").hidden = s.dry || !s.recycled;
+  $("open-bin").onclick = () => api().open_recycle_bin();
   $("open-trash").hidden = s.dry || !s.trash_exists;
   $("open-trash").onclick = () => api().open_folder(s.trash);
   $("sum-log").textContent = s.lines.join("\n") || "Nothing done yet.";

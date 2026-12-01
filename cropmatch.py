@@ -75,6 +75,41 @@ def candidates(feats: dict) -> list[tuple]:
     return [(ids[a], ids[b]) for (a, b), v in votes.items() if v >= MIN_VOTES]
 
 
+def align(fa, fb):
+    """How photo a lines up on photo b by their shared ORB points: (2x3 transform from a's searched pixels to b's,
+    points that agree), or None if they don't line up as a scaled, shifted, unrotated copy."""
+    pa, da, _ = fa
+    pb, db, _ = fb
+    m = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(da, db, k=2)
+    good = [x[0] for x in m if len(x) == 2 and x[0].distance < 0.8 * x[1].distance]
+    if len(good) < MIN_INLIERS:
+        return None
+    M, inl = cv2.estimateAffinePartial2D(pa[[g.queryIdx for g in good]], pb[[g.trainIdx for g in good]],
+                                         method=cv2.RANSAC, ransacReprojThreshold=4.0)
+    if M is None or int(inl.sum()) < MIN_INLIERS:
+        return None
+    if abs(np.arctan2(M[1, 0], M[0, 0])) > MAX_TURN or np.hypot(M[0, 0], M[1, 0]) <= 0:
+        return None
+    return M, int(inl.sum())
+
+
+def overlap(M, sa, sb):
+    """The part of the picture both photos show, given align()'s transform: (box in a, box in b, share of a it
+    covers, share of b it covers), boxes in 0-1 coordinates of each photo."""
+    (aw, ah), (bw, bh) = sa, sb
+    c = np.array([[0, 0, 1], [aw, ah, 1]], np.float64) @ M.T  # a's frame, in b's pixels
+    x0, y0 = max(0.0, c[0][0]), max(0.0, c[0][1])
+    x1, y1 = min(float(bw), c[1][0]), min(float(bh), c[1][1])
+    if x1 <= x0 or y1 <= y0:
+        return None
+    inv = cv2.invertAffineTransform(M)
+    d = np.array([[x0, y0, 1], [x1, y1, 1]], np.float64) @ inv.T  # the same region, in a's pixels
+    box_b = (x0 / bw, y0 / bh, x1 / bw, y1 / bh)
+    box_a = (max(0.0, d[0][0] / aw), max(0.0, d[0][1] / ah), min(1.0, d[1][0] / aw), min(1.0, d[1][1] / ah))
+    share = lambda b: (b[2] - b[0]) * (b[3] - b[1])  # noqa: E731
+    return box_a, box_b, share(box_a), share(box_b)
+
+
 def place(fa, fb):
     """Where photo a sits inside photo b (or b inside a). Returns (small, big, box in big's 0-1 coordinates) with
     small/big as 0 for a and 1 for b, or None when one isn't a crop of the other."""

@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.9.0] - 2026-12-01
+
+Copies go to the Recycle Bin, and fewer duplicates slip through.
+
+- Merged copies now go to the Windows Recycle Bin, so they're gone from your folders and can still be restored. On a drive without a Recycle Bin (USB sticks, SD cards, network drives), where Windows would delete them for good, they're kept in `_duplicates` instead and the results say so.
+- Copies that each cut a slightly different area of the same photo are found. Photos are lined up by the details they share and only the part both show is compared.
+- Copies with a username or watermark added near an edge are found. A caption across the photo or a sticker over it still doesn't count.
+- Slightly zoomed copies, black-and-white crops, and dark photos that were denoised or sharpened in one copy are found.
+- These kinds of copy were found by checking a real library by hand, and each now has its own test.
+
 ## [1.8.0] - 2026-12-01
 
 Faster rescans, the main folder, and no lost dates.

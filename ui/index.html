@@ -39,7 +39,7 @@
 </div>
 
 <div class="live-banner" id="live-banner" hidden role="status">
-  Dry run is off: merging moves files into <b>_duplicates</b> inside your folder.
+  Dry run is off: merging sends the copies you don't keep to the <b>Recycle Bin</b>.
 </div>
 
 <div class="update-bar" id="update-bar" hidden role="status">
@@ -96,7 +96,7 @@
     <div class="stack" aria-hidden="true"><span></span><span></span></div>
     <h1>Find the doubles in your photo folders</h1>
     <p>Choose the folder that holds your subfolders, then Scan. Copies in two subfolders are kept in the older one, and the kept copy keeps the earliest dates of the set.
-       Nothing is deleted: extra copies go to a <b>_duplicates</b> folder you can check first.</p>
+       Extra copies go to the <b>Recycle Bin</b>, so any of them can be restored.</p>
     <p class="dim" id="missing-libs" hidden></p>
   </section>
 
@@ -159,7 +159,8 @@
     <h1 id="sum-title"></h1>
     <p id="sum-text"></p>
     <div class="row">
-      <button class="btn primary" id="open-trash" hidden>Open _duplicates folder</button>
+      <button class="btn primary" id="open-bin" hidden>Open Recycle Bin</button>
+      <button class="btn" id="open-trash" hidden>Open _duplicates folder</button>
       <button class="btn" id="sum-back">Back to the sets</button>
       <button class="btn" id="sum-rescan">Scan again</button>
     </div>

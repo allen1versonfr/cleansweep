@@ -6,7 +6,8 @@ from pathlib import Path
 
 import core
 from cache import Cache
-from core import Group, ScanResult, move_to_trash
+import recycle
+from core import Group, ScanResult
 
 
 class Session:
@@ -19,6 +20,7 @@ class Session:
         self.res: ScanResult | None = None
         self.groups: list[Group] = []
         self.dry_run = True
+        self.remover = core.remove_copy  # (root, path) -> "recycled" or "moved"; tests swap in a stand-in
         # group index -> {"action": "merged" | "skipped", "lines": [...], "moved": n, "freed": bytes}
         self.results: dict[int, dict] = {}
 
@@ -127,8 +129,7 @@ class Session:
         keep_p = Path(keep)
         if keep_p not in files:
             raise ValueError("That file is no longer in this set.")
-        verb = "would move" if self.dry_run else "moved"
-        lines, moved, freed = [], 0, 0
+        lines, moved, freed, recycled = [], 0, 0, 0
         # Dates first, while the other copies are still in place: the kept copy gets the earliest modified date,
         # and a date taken from another copy if it has none.
         others = [p for p in files if p != keep_p and p.exists()]
@@ -138,12 +139,19 @@ class Session:
             if p == keep_p or not p.exists():
                 continue
             freed += self.res.meta[p].size
-            if not self.dry_run:
-                move_to_trash(self.res.root, p)
+            if self.dry_run:
+                how = "recycled" if recycle.can_recycle(p) else "moved"
+                where = ("would go to the Recycle Bin" if how == "recycled" else
+                         f"would go to {core.TRASH_NAME} (this drive has no Recycle Bin)")
+            else:
+                how = self.remover(self.res.root, p)
+                where = ("sent to the Recycle Bin" if how == "recycled" else
+                         f"moved to {core.TRASH_NAME} (this drive has no Recycle Bin)")
+            recycled += how == "recycled"
             moved += 1
-            lines.append(f"{verb} {self.rel(p)}  (kept {self.rel(keep_p)})")
+            lines.append(f"{self.rel(p)} {where}  (kept {self.rel(keep_p)})")
         self.results[i] = {"action": "merged", "lines": lines, "moved": moved, "freed": freed, "dry": self.dry_run,
-                           "keep": str(keep_p)}
+                           "keep": str(keep_p), "recycled": recycled}
         return self.results[i]
 
     def _date_lines(self, keep: Path, plan: dict) -> list[str]:
@@ -182,6 +190,7 @@ class Session:
     def summary(self) -> dict:
         done = [self.results[i] for i in sorted(self.results)]
         return {"moved": sum(r["moved"] for r in done), "freed": sum(r["freed"] for r in done),
+                "recycled": sum(r.get("recycled", 0) for r in done),
                 "merged": sum(r["action"] == "merged" for r in done), "skipped": sum(r["action"] == "skipped" for r in done),
                 "lines": [line for r in done for line in r["lines"]], "dry": self.dry_run,
                 "trash": str(self.res.root / core.TRASH_NAME) if self.res else "",

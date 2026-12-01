@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from core import TRASH_NAME, move_to_trash, scan
+from core import TRASH_NAME, remove_copy, scan
 
 
 def main() -> int:
@@ -26,7 +26,7 @@ def main() -> int:
     res = scan(root, args.all_files, not args.no_similar)
     rel = lambda p: p.relative_to(root)  # noqa: E731
     print(f"Scanned {len(res.owner)} files in {len(res.ages)} folders, {len(res.groups)} duplicate sets.")
-    moved = freed = 0
+    moved = freed = kept_aside = 0
     for g in res.groups:
         files = g.files()
         if g.kind == "similar":
@@ -39,14 +39,18 @@ def main() -> int:
             print(f"  dup {rel(p)}")
             freed += res.meta[p].size
             if args.apply:
-                move_to_trash(root, p)
+                if remove_copy(root, p) == "moved":
+                    kept_aside += 1
             moved += 1
 
     mb = freed / (1024 * 1024)
     if args.apply:
-        print(f"\nMoved {moved} identical copies ({mb:.1f} MB) into {root / TRASH_NAME}")
+        print(f"\nSent {moved - kept_aside} identical copies ({mb:.1f} MB) to the Recycle Bin.")
+        if kept_aside:
+            print(f"{kept_aside} were on a drive without a Recycle Bin, so they're in {root / TRASH_NAME}.")
     else:
-        print(f"\nDry run: {moved} identical copies ({mb:.1f} MB) would be moved. Run again with --apply to do it.")
+        print(f"\nDry run: {moved} identical copies ({mb:.1f} MB) would go to the Recycle Bin. "
+              "Run again with --apply to do it.")
     return 0
 
 

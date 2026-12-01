@@ -48,6 +48,7 @@ jobs:
           python tests/test_media.py
           python tests/test_cache.py
           python tests/test_dates.py
+          python tests/test_recycle.py
 
       - name: Install Inno Setup
         shell: pwsh
