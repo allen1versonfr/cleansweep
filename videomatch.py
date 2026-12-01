@@ -238,7 +238,33 @@ def _popcount64(x):
     return np.unpackbits(x.view(np.uint8).reshape(*x.shape, 8), axis=-1).sum(-1)
 
 
-def find_same_videos(videos: list[Path], progress=None):
+def cached_signature(path: Path, cache):
+    """signature(path), remembered between scans (see cache.py). Unreadable videos are remembered too."""
+    import cache as cachelib
+    if cache is not None:
+        raw = cache.get(path, "vsig2")
+        if raw is not None:
+            try:
+                a = cachelib.from_arrays(raw)
+                if not a:
+                    return None
+                pts = [(a[f"p{i}"], a[f"d{i}"], tuple(int(x) for x in a[f"s{i}"])) for i in range(int(a["n"]))]
+                return a["blob"].tobytes(), int(a["px"]), pts
+            except (KeyError, ValueError, OSError):
+                pass
+    sig = signature(path)
+    if cache is not None:
+        if sig is None:
+            cache.put(path, "vsig2", cachelib.to_arrays())
+        else:
+            parts = {"blob": np.frombuffer(sig[0], np.uint8), "px": np.array(sig[1]), "n": np.array(len(sig[2]))}
+            for i, (p, d, s) in enumerate(sig[2]):
+                parts.update({f"p{i}": p, f"d{i}": d, f"s{i}": np.array(s)})
+            cache.put(path, "vsig2", cachelib.to_arrays(**parts))
+    return sig
+
+
+def find_same_videos(videos: list[Path], progress=None, cache=None):
     """(groups of videos that are the same video re-encoded, each with a short description; picture pixels of every
     video read, not counting black bars; {cropped copy: (the video it was cut from, share of its frame)})."""
     crops: dict[Path, tuple[Path, float]] = {}
@@ -248,7 +274,7 @@ def find_same_videos(videos: list[Path], progress=None):
     for i, p in enumerate(videos, 1):
         if progress:
             progress("Fingerprinting videos", i, len(videos))
-        sig = signature(p)
+        sig = cached_signature(p, cache)
         u = unpack(sig[0]) if sig else None
         if u is not None:
             sigs[p], picture[p] = u, sig[1]

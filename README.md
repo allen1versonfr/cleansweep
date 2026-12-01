@@ -4,8 +4,11 @@ Finds duplicate pics and vids in the subfolders of one folder.
 
 - Two copies in the same subfolder: one is kept.
 - Copies in different subfolders: the copy in the oldest subfolder is kept.
+- Photos and videos sitting directly in the main folder are compared too. A loose copy there is only kept when no subfolder has one, since the main folder is usually where unsorted files land.
 
 Removed copies are moved to `_duplicates` inside your folder, never deleted. Check them, then delete that folder yourself.
+
+When copies are merged, the kept one keeps the earliest dates of the set: its modified date becomes the earliest of all the copies', and if it has no date taken but another copy does (common after sending a photo through a chat app), it gets that date. For a JPEG without any EXIF data the date taken is written into the file, losslessly: the picture itself isn't touched, and a JPEG that already has EXIF is never rewritten. For other formats the modified date carries it. Every change is listed in the merge results, and a dry run only says what it would do.
 
 ## Install
 
@@ -43,6 +46,10 @@ For look-alikes, the suggested keeper is the sharpest copy. Black bars around a 
 Both look-alike checks started from PruneGuard's repost filter. Not detected: crops under a fifth of the photo that lost their date taken (for example sent through a messaging app), crops that were also rotated, heavy artistic filters, and video crops smaller than about a fifth of the frame.
 
 Every card names the subfolder its copy is in, and marks the oldest subfolder in the set. The list of sets shows which subfolders each set spans.
+
+## Faster repeat scans
+
+CleanSweep remembers what it learned about each file (dates, checksums, fingerprints) in `%LOCALAPPDATA%\CleanSweep\cache.db`. The next scan only reads files that are new or changed since, so a rescan of a big library takes a fraction of the time. A file counts as changed when its size or modified time does. The cache is removed when CleanSweep is uninstalled, and deleting it is always safe.
 
 ## Which subfolder is older
 

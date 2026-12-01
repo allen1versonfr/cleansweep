@@ -5,6 +5,7 @@ import traceback
 from pathlib import Path
 
 import core
+from cache import Cache
 from core import Group, ScanResult, move_to_trash
 
 
@@ -23,7 +24,7 @@ class Session:
 
     # ---------- scanning ----------
 
-    def start_scan(self, root: Path, all_files: bool, similar: bool, on_error=None) -> None:
+    def start_scan(self, root: Path, all_files: bool, similar: bool, on_error=None, cache_path: Path | None = None) -> None:
         with self.lock:
             if self.state == "scanning":
                 return
@@ -34,8 +35,14 @@ class Session:
             self.stage, self.done, self.total = stage, done, total
 
         def work():
+            store = None
             try:
-                res = core.scan(root, all_files, similar, progress)
+                if cache_path is not None:
+                    try:
+                        store = Cache(cache_path)
+                    except Exception:
+                        store = None  # no cache this time: the scan still works, just slower
+                res = core.scan(root, all_files, similar, progress, store)
                 cross = lambda g: len({res.owner[m[0]] for m in g.members}) > 1  # noqa: E731
                 saving = lambda g: sum(res.meta[m[0]].size for m in g.members[1:])  # noqa: E731
                 # Identical files first (cross-folder, then same folder), then look-alikes; biggest savings first.
@@ -47,6 +54,12 @@ class Session:
                     on_error(traceback.format_exc())
                 with self.lock:
                     self.state, self.error = "error", f"{type(e).__name__}: {e}"
+            finally:
+                if store is not None:
+                    try:
+                        store.close()
+                    except Exception:
+                        pass
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -68,7 +81,7 @@ class Session:
             files = g.files()
             subs = sorted({res.owner[p] for p in files}, key=lambda s: res.ages[s])
             sets.append({"index": i, "kind": g.kind, "media": res.meta[g.members[0][0]].kind, "count": len(files),
-                         "first": files[0].name if files else "", "subs": [s.name for s in subs], "savings": self.savings(g),
+                         "first": files[0].name if files else "", "subs": [core.folder_name(res.root, s) for s in subs], "savings": self.savings(g),
                          "result": self.results.get(i, {}).get("action"), "live": len(files) >= 2})
         exact = [g for g in self.groups if g.kind == "exact"]
         return {"root": str(res.root), "files": len(res.owner), "folders": len(res.ages), "sets": sets,
@@ -84,7 +97,8 @@ class Session:
         px = [res.meta[p].pixels for p in files]
         unique_best = bool(px) and px.count(max(px)) == 1
         subs = {res.owner[p] for p in files}
-        oldest = min(subs, key=lambda s: res.ages[s]) if len(subs) > 1 else None
+        # The main folder never counts as the oldest: its loose files are only kept when no subfolder has a copy.
+        oldest = min(subs, key=lambda s: (s == res.root, res.ages[s])) if len(subs) > 1 else None
         out = []
         for p in files:
             m = res.meta[p]
@@ -92,7 +106,7 @@ class Session:
             rel = self.rel(p)
             out.append({
                 "path": str(p), "rel": rel, "name": p.name,
-                "sub": sub.name, "inner": rel[len(sub.name) + 1:],
+                "sub": core.folder_name(res.root, sub), "inner": rel if sub == res.root else rel[len(sub.name) + 1:],
                 "sub_date": res.ages[sub][0], "oldest_sub": sub == oldest,
                 "kind": m.kind, "size": m.size, "width": m.width, "height": m.height,
                 "bars": bool(m.shown is None and m.picture_pixels and m.width and m.height  # a crop's edge isn't a frame
@@ -115,6 +129,11 @@ class Session:
             raise ValueError("That file is no longer in this set.")
         verb = "would move" if self.dry_run else "moved"
         lines, moved, freed = [], 0, 0
+        # Dates first, while the other copies are still in place: the kept copy gets the earliest modified date,
+        # and a date taken from another copy if it has none.
+        others = [p for p in files if p != keep_p and p.exists()]
+        plan = core.plan_dates(keep_p, others, self.res.meta)
+        lines += self._date_lines(keep_p, plan)
         for p in files:
             if p == keep_p or not p.exists():
                 continue
@@ -126,6 +145,29 @@ class Session:
         self.results[i] = {"action": "merged", "lines": lines, "moved": moved, "freed": freed, "dry": self.dry_run,
                            "keep": str(keep_p)}
         return self.results[i]
+
+    def _date_lines(self, keep: Path, plan: dict) -> list[str]:
+        if not plan["taken"] and plan["mtime"] is None:
+            return []
+        if self.dry_run:
+            out = []
+            if plan["taken"]:
+                how = ("would add it" if keep.suffix.lower() in (".jpg", ".jpeg") else
+                       "would set its modified date to it (this format can't take a date taken)")
+                out.append(f"{self.rel(keep)} has no date taken: {how}, {core._when(plan['taken'])}, "
+                           f"from {self.rel(plan['taken_from'])}")
+            if plan["mtime"] is not None:
+                out.append(f"would set {self.rel(keep)}'s modified date to {core._when(plan['mtime'])}, the earliest of its copies")
+            return out
+        done = core.apply_dates(keep, plan, self.res.meta[keep])
+        out = []
+        if plan["taken"]:
+            out.append(f"added date taken {core._when(plan['taken'])} to {self.rel(keep)}, from {self.rel(plan['taken_from'])}"
+                       if done["taken"] else
+                       f"{self.rel(keep)} can't take a date taken; its modified date is set to it instead")
+        if plan["mtime"] is not None:
+            out.append(f"set {self.rel(keep)}'s modified date to {core._when(plan['mtime'])}, the earliest of its copies")
+        return out
 
     def skip(self, i: int) -> None:
         self.results[i] = {"action": "skipped", "lines": [f"skipped set {i + 1}"], "moved": 0, "freed": 0,

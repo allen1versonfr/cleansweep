@@ -16,6 +16,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+# Settings, the scan cache and update downloads go to a throwaway folder, never the installed app's own
+# %LOCALAPPDATA%\CleanSweep: testing here mustn't change the real app's remembered folder or cache.
+os.environ["LOCALAPPDATA"] = tempfile.mkdtemp(prefix="cleansweep-dev-")
+
 if "--fake-update" in sys.argv:
     sys.argv.remove("--fake-update")
     sys.path.insert(0, str(ROOT / "tests"))

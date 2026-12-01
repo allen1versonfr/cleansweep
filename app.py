@@ -36,6 +36,7 @@ except ImportError:
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "CleanSweep"
 SETTINGS = DATA_DIR / "settings.json"
 ERROR_LOG = DATA_DIR / "error.log"
+CACHE = DATA_DIR / "cache.db"  # fingerprints remembered between scans
 THUMB = 520  # preview size in pixels (longest side); cards show them at up to 260 CSS px on 2x screens
 
 
@@ -137,14 +138,15 @@ class Api:
         if not folder or not root.is_dir():
             return {"ok": False, "error": "That folder doesn't exist. Choose the folder that holds your subfolders."}
         root = root.resolve()
-        subs = [p for p in root.iterdir() if p.is_dir() and p.name != core.TRASH_NAME]
-        if not subs:
-            return {"ok": False, "error": f"{root.name} has no subfolders. Choose the folder that holds them."}
+        top = list(root.iterdir())
+        if not any(p.is_dir() and p.name != core.TRASH_NAME or p.is_file() and core.wanted(p, all_files) for p in top):
+            return {"ok": False, "error": f"{root.name} has no photos or videos, in it or in its subfolders. "
+                                         "Choose the folder that holds them."}
         save_settings({"folder": str(root), "mode": mode, "all_files": all_files, "similar": similar})
         with self._thumb_lock:
             self._thumbs.clear()
         self._media.forget_all()
-        self._session.start_scan(root, all_files, similar, on_error=log_error)
+        self._session.start_scan(root, all_files, similar, on_error=log_error, cache_path=CACHE)
         return {"ok": True}
 
     def status(self) -> dict:

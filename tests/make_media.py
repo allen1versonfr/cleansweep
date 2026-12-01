@@ -140,6 +140,7 @@ def build(root: Path) -> Path:
         im = scene(seed)
         im.paste(logo, (1400, 900))                                                       # same logo, different photos
         im.save((old if n == 1 else new) / f"logo_{n}.jpg", quality=90)
+    shutil.copy2(old / "beach.jpg", root / "beach_loose.jpg")              # loose in the main folder
     Image.new("RGB", (500, 500), "black").save(old / "blank1.png")
     Image.new("RGB", (400, 400), "black").save(new / "blank2.png")          # blank: not a match
 

@@ -27,8 +27,10 @@ def main() -> int:
         sets = {(g.kind, frozenset(rel(m[0]) for m in g.members)): g for g in res.groups}
         keeper = {k: rel(g.members[0][0]) for k, g in sets.items()}
 
-        beach = ("exact", frozenset({"2019 trip/beach.jpg", "2019 trip/beach (1).jpg", "2024 backup/nested/IMG_0001.jpg"}))
-        check(beach in sets, "identical photos in the same and in different subfolders form one set")
+        beach = ("exact", frozenset({"2019 trip/beach.jpg", "2019 trip/beach (1).jpg", "2024 backup/nested/IMG_0001.jpg",
+                                     "beach_loose.jpg"}))
+        check(beach in sets, "identical photos in the same and in different subfolders, and loose in the main folder, "
+                             "form one set")
         check(keeper.get(beach) == "2019 trip/beach.jpg", "identical photos: the older subfolder's copy is kept")
 
         clip = ("exact", frozenset({"2019 trip/clip.mp4", "2024 backup/clip.mp4"}))

@@ -25,7 +25,7 @@ def main() -> int:
 
     res = scan(root, args.all_files, not args.no_similar)
     rel = lambda p: p.relative_to(root)  # noqa: E731
-    print(f"Scanned {len(res.owner)} files in {len(res.ages)} subfolders, {len(res.groups)} duplicate sets.")
+    print(f"Scanned {len(res.owner)} files in {len(res.ages)} folders, {len(res.groups)} duplicate sets.")
     moved = freed = 0
     for g in res.groups:
         files = g.files()

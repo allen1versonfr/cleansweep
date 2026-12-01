@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.8.0] - 2026-12-01
+
+Faster rescans, the main folder, and no lost dates.
+
+- Scans remember each file's dates, checksums and fingerprints, so the next scan only reads new or changed files.
+- Photos and videos directly in the main folder are compared too. A loose copy there is only kept when no subfolder has one.
+- Merging keeps the earliest dates: the kept copy gets the earliest modified date of its copies, and a date taken from another copy when it has none. JPEGs without EXIF get it written in losslessly; JPEGs with EXIF are never rewritten. The merge results list every change.
+
 ## [1.7.0] - 2026-12-01
 
 Zoom and side-by-side compare in the viewer.

@@ -30,6 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
+import cache as cachelib
 import cropmatch
 import videomatch
 
@@ -185,6 +186,76 @@ def read_meta(path: Path) -> Meta:
     return m
 
 
+# ---------------------------------------------------------------- remembered between scans (cache.py)
+# Each kind of value carries a version: changing how it's computed means bumping it, so old entries are ignored.
+
+def cached_meta(path: Path, cache) -> Meta:
+    if cache is not None:
+        raw = cache.get(path, "meta1")
+        if raw is not None:
+            try:
+                return Meta(**cachelib.from_json(raw))
+            except (TypeError, ValueError):
+                pass
+    m = read_meta(path)
+    if cache is not None:
+        cache.put(path, "meta1", cachelib.to_json({k: v for k, v in m.__dict__.items()
+                                                   if k not in ("picture_pixels", "shown")}))
+    return m
+
+
+def cached_hash(path: Path, limit: int | None, cache) -> str:
+    kind = f"sha{limit or 'all'}"
+    if cache is not None:
+        raw = cache.get(path, kind)
+        if raw is not None:
+            return raw.decode()
+    h = file_hash(path, limit)
+    if cache is not None:
+        cache.put(path, kind, h.encode())
+    return h
+
+
+def cached_features(path: Path, m: Meta, cache):
+    """image_features, remembered (blank and unreadable pictures too). Also restores the frame-trimmed size."""
+    if cache is not None:
+        raw = cache.get(path, "feat3")
+        if raw is not None:
+            try:
+                got = cachelib.from_json(raw)
+                if got["pp"]:
+                    m.picture_pixels = got["pp"]
+                return {(None if t < 0 else t): tuple(v) for t, *v in got["f"]} if got["f"] is not None else None
+            except (KeyError, TypeError, ValueError):
+                pass
+    f = image_features(path, m)
+    if cache is not None:
+        cache.put(path, "feat3", cachelib.to_json({
+            "f": None if f is None else [[-1 if t is None else t, *v] for t, v in f.items()],
+            "pp": m.picture_pixels}))
+    return f
+
+
+def cached_orb(path: Path, m: Meta, cache):
+    """The photo's ORB points for the crop search, remembered."""
+    if cache is not None:
+        raw = cache.get(path, "orb2")
+        if raw is not None:
+            try:
+                a = cachelib.from_arrays(raw)
+                return (a["pts"], a["des"], tuple(int(x) for x in a["size"])) if a else None
+            except (KeyError, ValueError, OSError):
+                pass
+    try:
+        f = cropmatch.features(_picture(path, cropmatch.SIDE, m.orientation, trim=False)[0])
+    except Exception:
+        f = None
+    if cache is not None:
+        cache.put(path, "orb2", cachelib.to_arrays() if f is None else
+                  cachelib.to_arrays(pts=f[0], des=f[1], size=np.array(f[2])))
+    return f
+
+
 # ---------------------------------------------------------------- exact copies
 
 def file_hash(path: Path, limit: int | None = None) -> str:
@@ -200,7 +271,7 @@ def file_hash(path: Path, limit: int | None = None) -> str:
     return h.hexdigest()
 
 
-def find_exact(files: list[Path], meta: dict[Path, Meta], progress=None) -> list[list[Path]]:
+def find_exact(files: list[Path], meta: dict[Path, Meta], progress=None, cache=None) -> list[list[Path]]:
     """Sets of byte-identical files. Size, then first 64 KB, then the full hash."""
     by_size = defaultdict(list)
     for p in files:
@@ -213,13 +284,13 @@ def find_exact(files: list[Path], meta: dict[Path, Meta], progress=None) -> list
             progress("Comparing identical files", i, len(candidates))
         by_head = defaultdict(list)
         for p in same_size:
-            by_head[file_hash(p, 64 * 1024)].append(p)
+            by_head[cached_hash(p, 64 * 1024, cache)].append(p)
         for same_head in by_head.values():
             if len(same_head) < 2:
                 continue
             by_full = defaultdict(list)
             for p in same_head:
-                by_full[file_hash(p)].append(p)
+                by_full[cached_hash(p, None, cache)].append(p)
             out.extend(s for s in by_full.values() if len(s) > 1)
     return out
 
@@ -470,13 +541,14 @@ def photo_label(how: set[str]) -> str:
     return ", ".join(x for x in _PHOTO_ORDER if x in how) or "resized or re-saved"
 
 
-def find_similar(images: list[Path], meta: dict[Path, Meta], progress=None) -> list[tuple[list[Path], int, str]]:
+def find_similar(images: list[Path], meta: dict[Path, Meta], progress=None,
+                 cache=None) -> list[tuple[list[Path], int, str]]:
     """Groups of look-alike photos, each with the worst pixel difference found inside it and how they differ."""
     feats = {}
     for i, p in enumerate(images, 1):
         if progress and (i % 20 == 0 or i == len(images)):
             progress("Fingerprinting photos", i, len(images))
-        f = image_features(p, meta[p])
+        f = cached_features(p, meta[p], cache)
         if f:
             feats[p] = f
 
@@ -543,10 +615,7 @@ def find_similar(images: list[Path], meta: dict[Path, Meta], progress=None) -> l
         for i, p in enumerate(feats, 1):
             if progress and (i % 20 == 0 or i == len(feats)):
                 progress("Looking for cropped photos", i, len(feats))
-            try:
-                f = cropmatch.features(_picture(p, cropmatch.SIDE, meta[p].orientation, trim=False)[0])
-            except Exception:
-                f = None
+            f = cached_orb(p, meta[p], cache)
             if f:
                 orb[p] = f
         # Photos taken at the same moment (date taken within 2 s) also get the slower template search, which finds
@@ -593,18 +662,33 @@ def find_similar(images: list[Path], meta: dict[Path, Meta], progress=None) -> l
 
 # ---------------------------------------------------------------- folders, keepers, results
 
+def wanted(p: Path, all_files: bool) -> bool:
+    if ".cleansweep-tmp" in p.name:
+        return False  # left by an interrupted date write (add_date_taken): never a photo of the user's
+    return all_files or p.suffix.lower() in MEDIA_EXTS
+
+
 def collect(root: Path, all_files: bool) -> dict[Path, list[Path]]:
-    """Map each top-level subfolder to every media file inside it (any depth)."""
+    """Map each top-level subfolder to every media file inside it (any depth). Files directly in the main folder
+    count as one more folder, the main folder itself, so they're compared too."""
     groups: dict[Path, list[Path]] = {}
+    loose = sorted(p for p in root.iterdir() if p.is_file() and wanted(p, all_files))
+    if loose:
+        groups[root] = loose
     for sub in sorted(p for p in root.iterdir() if p.is_dir() and p.name != TRASH_NAME):
         files = []
         for dirpath, _, names in os.walk(sub):
             for n in names:
                 p = Path(dirpath) / n
-                if all_files or p.suffix.lower() in MEDIA_EXTS:
+                if wanted(p, all_files):
                     files.append(p)
         groups[sub] = files
     return groups
+
+
+def folder_name(root: Path, folder: Path) -> str:
+    """How a folder is named on screen: the subfolder's name, or the main folder's name marked as such."""
+    return f"{root.name} (main folder)" if folder == root else folder.name
 
 
 def folder_age(folder: Path, files: list[Path], meta: dict[Path, Meta]) -> tuple[float, float]:
@@ -646,19 +730,108 @@ class ScanResult:
     groups: list[Group] = field(default_factory=list)
 
     def suggested(self, files: list[Path], kind: str) -> Path:
-        return pick_keeper(files, kind, self.owner, self.ages, self.meta)
+        return pick_keeper(files, kind, self.owner, self.ages, self.meta, self.root)
 
 
-def pick_keeper(files, kind, owner, ages, meta) -> Path:
-    """Exact copies: oldest subfolder, then oldest file, then shortest path.
+def pick_keeper(files, kind, owner, ages, meta, root: Path | None = None) -> Path:
+    """Exact copies: a copy in a subfolder over one loose in the main folder (the main folder is usually where
+    unsorted files land), then the oldest subfolder, then oldest file, then shortest path.
     Look-alikes: the sharpest copy (most pixels) wins first, then the longest (an untrimmed video), then one
     that kept its date taken, then the exact-copy rule. A resized copy in an older folder isn't worth keeping
     over the full-size original."""
-    base = lambda p: (ages[owner[p]], meta[p].mtime, len(str(p)), str(p))  # noqa: E731
+    base = lambda p: (owner[p] == root, ages[owner[p]], meta[p].mtime, len(str(p)), str(p))  # noqa: E731
     if kind == "similar":
         return min(files, key=lambda p: (-meta[p].pixels, -round(meta[p].duration or 0), meta[p].taken is None,
                                           *base(p)))
     return min(files, key=base)
+
+
+# ---------------------------------------------------------------- keeping the best dates on a merge
+
+def _when(ts: float) -> str:
+    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+
+
+def plan_dates(keep: Path, others: list[Path], meta: dict[Path, Meta]) -> dict:
+    """What a merge should carry over to the kept copy so no date is lost with the copies that move:
+    the earliest modified date of all copies, and a date taken from another copy if the kept one has none.
+    {"mtime": new modified time or None, "taken": date taken to add or None, "taken_from": that copy}."""
+    copies = [p for p in [keep, *others] if p in meta]
+    plan = {"mtime": None, "taken": None, "taken_from": None}
+    if meta[keep].taken is None:
+        donors = [p for p in others if meta.get(p) and meta[p].taken]
+        if donors:
+            donor = min(donors, key=lambda p: meta[p].taken)
+            plan["taken"], plan["taken_from"] = meta[donor].taken, donor
+    earliest = min([meta[p].mtime for p in copies] + ([plan["taken"]] if plan["taken"] else []))
+    if earliest < meta[keep].mtime - 1:
+        plan["mtime"] = earliest
+    return plan
+
+
+def add_date_taken(path: Path, ts: float) -> bool:
+    """Write a date taken into a JPEG that has no EXIF block at all (typical of copies sent through chat apps),
+    without re-encoding it: a small EXIF segment is inserted and the picture data is left byte for byte as it was.
+    Checked on a temporary copy before it replaces the file. False if not possible (not a JPEG, already has EXIF,
+    or the check failed); the file is then unchanged."""
+    if Image is None or path.suffix.lower() not in (".jpg", ".jpeg"):
+        return False
+    data = path.read_bytes()
+    if not data.startswith(b"\xff\xd8"):
+        return False
+    pos, insert_at = 2, 2
+    while pos + 4 <= len(data) and data[pos] == 0xFF:
+        marker = data[pos + 1]
+        if marker == 0xDA:  # start of the picture data: no more header segments
+            break
+        if marker == 0x01 or 0xD0 <= marker <= 0xD7:
+            pos += 2
+            continue
+        length = int.from_bytes(data[pos + 2:pos + 4], "big")
+        if marker == 0xE1 and data[pos + 4:pos + 10] == b"Exif\x00\x00":
+            return False  # has EXIF already: leave it alone rather than rewrite camera data
+        if marker == 0xE0:
+            insert_at = pos + 2 + length  # after the JFIF header, where EXIF belongs
+        pos += 2 + length
+    stamp = datetime.datetime.fromtimestamp(ts).strftime("%Y:%m:%d %H:%M:%S")
+    exif = Image.Exif()
+    exif[306] = stamp
+    sub = exif.get_ifd(0x8769)
+    sub[36867] = sub[36868] = stamp
+    payload = exif.tobytes()
+    if not payload.startswith(b"Exif\x00\x00"):
+        payload = b"Exif\x00\x00" + payload
+    if len(payload) + 2 > 0xFFFF:
+        return False
+    segment = b"\xff\xe1" + (len(payload) + 2).to_bytes(2, "big") + payload
+    tmp = path.with_name(f"{path.stem}.cleansweep-tmp{path.suffix}")  # keeps .jpg, so it reads as a photo
+    try:
+        tmp.write_bytes(data[:insert_at] + segment + data[insert_at:])
+        with Image.open(tmp) as img:
+            img.load()
+        if abs((read_meta(tmp).taken or 0) - datetime.datetime.strptime(stamp, "%Y:%m:%d %H:%M:%S").timestamp()) > 1:
+            raise ValueError("date didn't read back")
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        return False
+
+
+def apply_dates(keep: Path, plan: dict, meta: Meta) -> dict:
+    """Carry out plan_dates on the kept file. Returns what happened: {"taken": written?, "mtime": set?}."""
+    done = {"taken": False, "mtime": False}
+    if plan["taken"]:
+        done["taken"] = add_date_taken(keep, plan["taken"])
+        if done["taken"]:
+            meta.taken = plan["taken"]
+    if plan["mtime"] is not None or done["taken"]:
+        when = plan["mtime"] if plan["mtime"] is not None else meta.mtime
+        st = keep.stat()
+        os.utime(keep, (st.st_atime, when))
+        meta.mtime, meta.size = when, keep.stat().st_size
+        done["mtime"] = plan["mtime"] is not None
+    return done
 
 
 def move_to_trash(root: Path, path: Path) -> None:
@@ -668,9 +841,10 @@ def move_to_trash(root: Path, path: Path) -> None:
     shutil.move(str(path), str(dest))
 
 
-def scan(root: Path, all_files: bool = False, similar: bool = True, progress=None) -> ScanResult:
+def scan(root: Path, all_files: bool = False, similar: bool = True, progress=None, cache=None) -> ScanResult:
     """Read metadata, find exact copies, then look-alike photos (with Pillow) and videos (with OpenCV).
-    `progress(stage, done, total)` is called throughout."""
+    `progress(stage, done, total)` is called throughout. With a `cache` (cache.Cache), files unchanged since an
+    earlier scan aren't read again."""
     groups = collect(root, all_files)
     owner = {f: sub for sub, files in groups.items() for f in files}
     files = list(owner)
@@ -678,12 +852,12 @@ def scan(root: Path, all_files: bool = False, similar: bool = True, progress=Non
     for i, p in enumerate(files, 1):
         if progress and (i % 50 == 0 or i == len(files)):
             progress("Reading metadata", i, len(files))
-        meta[p] = read_meta(p)
+        meta[p] = cached_meta(p, cache)
     ages = {sub: folder_age(sub, fs, meta) for sub, fs in groups.items()}
     res = ScanResult(root, owner, ages, meta)
 
     exact_of: dict[Path, list[Path]] = {}  # every file -> its identical copies, preferred first
-    for s in find_exact(files, meta, progress):
+    for s in find_exact(files, meta, progress, cache):
         keep = res.suggested(s, "exact")
         ordered = [keep] + [p for p in s if p != keep]
         res.groups.append(Group("exact", [[p] for p in ordered]))
@@ -698,14 +872,14 @@ def scan(root: Path, all_files: bool = False, similar: bool = True, progress=Non
     # One file per distinct picture or video: identical copies are already handled above.
     distinct = [p for p in files if exact_of.get(p, [p])[0] == p]
     if similar and Image is not None:
-        for g, diff, how in find_similar([p for p in distinct if meta[p].kind == "image"], meta, progress):
+        for g, diff, how in find_similar([p for p in distinct if meta[p].kind == "image"], meta, progress, cache):
             for p in g:
                 for copy in exact_of.get(p, [p]):
                     meta[copy].shown = meta[p].shown
             add_similar(g, pixel_diff=diff, detail=how)
     if similar and videomatch.available():
         groups_v, picture, crops = videomatch.find_same_videos([p for p in distinct if meta[p].kind == "video"],
-                                                               progress)
+                                                               progress, cache)
         for p, px in picture.items():
             for copy in exact_of.get(p, [p]):
                 meta[copy].picture_pixels = px
@@ -717,17 +891,20 @@ def scan(root: Path, all_files: bool = False, similar: bool = True, progress=Non
 
     for g in res.groups:
         g.note = describe(g, res)
+    if cache is not None:
+        cache.forget_missing(root, set(files))
     return res
 
 
 def describe(g: Group, res: ScanResult, files: list[Path] | None = None) -> str:
     files = files or [m[0] for m in g.members]
     folders = sorted({res.owner[p] for p in files}, key=lambda s: res.ages[s])
-    names = [f.name for f in folders]
+    names = [folder_name(res.root, f) for f in folders]
+    word = "folders" if res.root in folders else "subfolders"  # the main folder isn't a subfolder
     if len(names) == 1:
-        where = f"the same subfolder, {names[0]}"
+        where = "the main folder" if folders[0] == res.root else f"the same subfolder, {names[0]}"
     else:
-        where = f"{len(names)} subfolders: " + ", ".join(names[:-1]) + " and " + names[-1]
+        where = f"{len(names)} {word}: " + ", ".join(names[:-1]) + " and " + names[-1]
     if g.kind == "exact":
         return f"{len(files)} identical copies in {where}"
     if res.meta[files[0]].kind == "video":
