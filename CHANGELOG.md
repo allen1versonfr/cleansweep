@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.0] - 2026-12-01
+
+Zoom and side-by-side compare in the viewer.
+
+- Scroll to zoom in where the pointer is, drag to move around, double-click to switch between fit and 100%. Zoom buttons and keys too: + and -, 0 to fit, 1 for 100%.
+- **Compare** (or C) shows two copies side by side, each with its own arrows and Keep button. Zooming and moving apply to both, at the same spot even when the copies have different resolutions, so a resized copy can be checked against the original detail for detail.
+- Two videos side by side play, pause and seek together.
+
 ## [1.6.0] - 2026-12-01
 
 View photos and videos inside CleanSweep.

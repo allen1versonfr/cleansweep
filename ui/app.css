@@ -141,32 +141,49 @@ dialog.viewer {
 }
 dialog.viewer[open] { display: flex; flex-direction: column; }
 dialog.viewer::backdrop { background: #0b100f; }
-.v-bar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
-.v-title { display: flex; flex-direction: column; min-width: 0; }
+.v-bar {
+  display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.v-title { display: flex; flex-direction: column; min-width: 0; flex: 0 1 auto; }
 .v-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .v-where { font-size: 12.5px; color: var(--tx2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .v-count { font-size: 13px; color: var(--tx1); margin-right: 4px; white-space: nowrap; }
-#v-keep[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.v-stage {
-  flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center;
-  overflow: hidden; padding: 12px 64px;
+.v-zoom { display: flex; align-items: center; gap: 4px; margin-right: 8px; }
+.v-zoom .pct { min-width: 46px; text-align: center; font-size: 13px; color: var(--tx1); font-variant-numeric: tabular-nums; }
+.btn.icon { min-width: 32px; padding: 0 8px; font-size: 16px; }
+.viewer [aria-pressed="true"].btn { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.viewer [hidden] { display: none !important; }
+
+.v-panes { flex: 1; min-height: 0; display: flex; }
+.v-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.v-pane + .v-pane { border-left: 1px solid var(--line); }
+.v-pane-head {
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); min-width: 0;
 }
-.v-stage img, .v-stage video { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
-.v-stage img { cursor: zoom-in; }
-/* Full size: the photo at its own pixels, scrolled with the wheel or scrollbars. */
-.v-stage.actual { display: block; overflow: auto; padding: 0; }
-.v-stage.actual img { max-width: none; max-height: none; margin: auto; cursor: zoom-out; }
-.v-stage .v-msg { text-align: center; max-width: 420px; color: var(--tx1); }
-.v-stage .v-msg b { display: block; color: var(--tx0); margin-bottom: 6px; }
-.v-stage .v-msg .btn { margin-top: 14px; }
+.v-pane-head .v-title { flex: 1; }
+/* The picture sits in a box and is moved and scaled by script; the box clips it. */
+.v-box { flex: 1; min-height: 0; position: relative; overflow: hidden; touch-action: none; margin: 0 56px; }
+.v-pane-head + .v-box { margin: 0; }
+.v-box > img, .v-box > video {
+  position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; max-height: none;
+  user-select: none; -webkit-user-drag: none;
+}
+.v-box.can-pan { cursor: grab; }
+.v-box.panning { cursor: grabbing; }
+.v-box .v-msg {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; padding: 24px; color: var(--tx1);
+}
+.v-box .v-msg b { display: block; color: var(--tx0); margin-bottom: 6px; }
+.v-box .v-msg .btn { margin-top: 14px; }
 .v-nav {
   position: absolute; top: 50%; width: 44px; height: 64px; margin-top: -8px; border: 1px solid var(--line);
   border-radius: 8px; background: rgba(22, 33, 32, .85); color: var(--tx0); font: 28px/1 var(--font); cursor: pointer;
 }
 .v-nav:hover { background: var(--raised); }
-.v-nav.prev { left: 10px; }
-.v-nav.next { right: 10px; }
-.v-nav[hidden] { display: none; }
+.v-nav.prev { left: 6px; }
+.v-nav.next { right: 6px; }
 .v-hint { margin: 0; padding: 6px 16px 10px; font-size: 12.5px; color: var(--tx2); text-align: center; }
 
 main { flex: 1; min-height: 0; display: flex; }

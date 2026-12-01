@@ -336,54 +336,214 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------- viewer ----------
-// Shows a set's copies full-window, one at a time, so they can be compared at full size and played.
+// Shows a set's copies full-window: one at a time, or two side by side. Zoom and position are kept as a share of
+// the picture (z: 1 = fit to the box; cx, cy: the point at the box's centre, 0-1), so both panes show the same spot
+// at the same size even when the copies have different resolutions.
 
-const viewer = { i: 0 };
+const viewer = { compare: false, a: 0, b: 1, z: 1, cx: 0.5, cy: 0.5, panes: [] };
+const ZOOM_MAX = 8;  // at most 8 screen pixels per photo pixel
 
 function openViewer(i) {
   if (!ui.group || !ui.group.files.length) return;
+  viewer.a = i;
+  viewer.compare = false;
+  resetZoom();
   if (!$("viewer").open) $("viewer").showModal();
-  showInViewer(i);
+  renderViewer();
 }
 
-async function showInViewer(i) {
-  const files = ui.group.files;
-  viewer.i = (i + files.length) % files.length;
-  const f = files[viewer.i];
-  const stage = $("v-stage");
-  stage.classList.remove("actual");
-  stage.replaceChildren(el("p", { class: "v-msg", text: "Loading…" }));
-  $("v-name").textContent = f.name;
-  $("v-where").textContent = `${f.sub}\\${f.inner}`;
-  $("v-count").textContent = files.length > 1 ? `${viewer.i + 1} of ${files.length}` : "";
-  $("v-prev").hidden = $("v-next").hidden = files.length < 2;
-  $("v-keep").hidden = files.length < 2;
-  markViewerKeep();
-  $("v-hint").textContent = (files.length > 1 ? "Left and right arrows switch copies. " : "") +
-    (f.kind === "video" ? "Space plays and pauses. " : "Click the photo for full size. ") + "Esc closes.";
+function resetZoom() { viewer.z = 1; viewer.cx = viewer.cy = 0.5; }
 
+function wrap(i) { const n = ui.group.files.length; return ((i % n) + n) % n; }
+
+// The other pane's copy: the next one along that isn't the first pane's.
+function stepOther(i, by, other) { let j = wrap(i + by); if (j === other) j = wrap(j + by); return j; }
+
+function renderViewer() {
+  const files = ui.group.files;
+  const many = files.length > 1;
+  if (viewer.compare && !many) viewer.compare = false;
+  if (viewer.compare && viewer.b === viewer.a) viewer.b = stepOther(viewer.a, 1, viewer.a);
+  const f = files[viewer.a];
+  $("v-compare").hidden = !many;
+  $("v-compare").setAttribute("aria-pressed", viewer.compare ? "true" : "false");
+  $("v-prev").hidden = $("v-next").hidden = !many || viewer.compare;
+  $("v-keep").hidden = !many || viewer.compare;
+  $("v-open").hidden = viewer.compare;
+  if (viewer.compare) {
+    $("v-name").textContent = "Side by side";
+    $("v-where").textContent = "Zooming and moving apply to both";
+    $("v-count").textContent = "";
+  } else {
+    $("v-name").textContent = f.name;
+    $("v-where").textContent = `${f.sub}\\${f.inner}`;
+    $("v-count").textContent = many ? `${viewer.a + 1} of ${files.length}` : "";
+  }
+  markViewerKeep();
+  $("v-hint").textContent = [
+    viewer.compare ? "Arrows change the right copy, Shift+arrows the left." : many ? "Arrows switch copies." : "",
+    "Scroll to zoom, drag to move, double-click for 100%.",
+    many && !viewer.compare ? "C compares side by side." : "",
+    f.kind === "video" ? "Space plays." : "", "Esc closes."].filter(Boolean).join(" ");
+
+  const idx = viewer.compare ? [viewer.a, viewer.b] : [viewer.a];
+  viewer.panes = idx.map((i, side) => makePane(i, side));
+  $("v-panes").replaceChildren(...viewer.panes.map((p) => p.el));
+  viewer.panes.forEach(loadPane);
+  markViewerKeep();
+  updateZoomLabel();
+}
+
+function makePane(i, side) {
+  const f = ui.group.files[i];
+  const box = el("div", { class: "v-box" }, el("p", { class: "v-msg", text: "Loading…" }));
+  const pane = { i, side, f, box, media: null, nw: 0, nh: 0, el: null };
+  if (viewer.compare) {
+    const move = (by) => () => {
+      if (side === 0) viewer.a = stepOther(viewer.a, by, viewer.b); else viewer.b = stepOther(viewer.b, by, viewer.a);
+      renderViewer();
+    };
+    const keep = el("button", { type: "button", class: "btn small", "data-path": f.path,
+                                onclick: () => { ui.keep = f.path; markKeeper(); markViewerKeep(); } });
+    pane.el = el("section", { class: "v-pane", "aria-label": `${side ? "Right" : "Left"}: ${f.name}` },
+      el("div", { class: "v-pane-head" },
+        el("button", { type: "button", class: "btn small icon", "aria-label": "Previous copy", text: "‹", onclick: move(-1) }),
+        el("div", { class: "v-title" }, el("span", { class: "v-name", text: `${i + 1}. ${f.name}` }),
+          el("span", { class: "v-where", text: `${f.sub}\\${f.inner}` })),
+        el("button", { type: "button", class: "btn small icon", "aria-label": "Next copy", text: "›", onclick: move(1) }),
+        keep),
+      box);
+  } else {
+    pane.el = el("section", { class: "v-pane", "aria-label": f.name }, box);
+  }
+  attachPanZoom(pane);
+  return pane;
+}
+
+async function loadPane(pane) {
+  const { f, box } = pane;
   const m = await api().media(f.path);
-  if (files[viewer.i] !== f || !$("viewer").open) return;  // moved on while loading
-  if (!m.ok) { stage.replaceChildren(viewerMessage("Can't show this file", m.error, f)); return; }
-  const cantShow = () => stage.replaceChildren(viewerMessage(
+  if (!viewer.panes.includes(pane) || !$("viewer").open) return;  // moved on while loading
+  if (!m.ok) { box.replaceChildren(viewerMessage("Can't show this file", m.error, f)); return; }
+  const cantShow = () => { pane.media = null; box.replaceChildren(viewerMessage(
     m.video ? "This video can't play here" : "This photo can't be shown here",
     m.video ? "Its video format is an older one that CleanSweep can't play. Phone and camera videos play here. " +
-      "Windows can open this one." : "Windows can open it.",
-    f));
+      "Windows can open this one." : "Windows can open it.", f)); };
+  let media;
   if (m.video) {
     if (!m.playable) { cantShow(); return; }
-    const v = el("video", { src: m.url, controls: "", autoplay: "", playsinline: "", "aria-label": f.name });
-    v.addEventListener("error", cantShow);
-    stage.replaceChildren(v);
+    media = el("video", { src: m.url, controls: "", playsinline: "", "aria-label": f.name });
+    if (pane.side === 0) media.autoplay = true;
+    media.addEventListener("loadedmetadata", () => { pane.nw = media.videoWidth; pane.nh = media.videoHeight; layoutViewer(); });
+    syncVideo(media);
   } else {
-    const img = el("img", { src: m.url, alt: f.name, title: "Full size" });
-    img.addEventListener("error", cantShow);
-    img.addEventListener("click", () => {
-      stage.classList.toggle("actual");
-      img.title = stage.classList.contains("actual") ? "Fit to window" : "Full size";
-    });
-    stage.replaceChildren(img);
+    media = el("img", { src: m.url, alt: f.name, draggable: "false" });
+    media.addEventListener("load", () => { pane.nw = media.naturalWidth; pane.nh = media.naturalHeight; layoutViewer(); });
   }
+  media.addEventListener("error", cantShow);
+  media.style.visibility = "hidden";  // until its size is known and it's placed
+  pane.media = media;
+  box.replaceChildren(media);
+}
+
+// Place every pane's picture for the shared zoom and centre.
+function layoutViewer() {
+  for (const p of viewer.panes) {
+    if (!p.media || !p.nw) continue;
+    const W = p.box.clientWidth, H = p.box.clientHeight;
+    if (!W || !H) continue;
+    p.fit = Math.min(W / p.nw, H / p.nh);
+    const s = p.fit * viewer.z;
+    const w = p.nw * s, h = p.nh * s;
+    // Keep the picture covering the box where it can: centred when smaller, edges never pulled inside when bigger.
+    const cx = w <= W ? 0.5 : Math.min(Math.max(viewer.cx, W / 2 / w), 1 - W / 2 / w);
+    const cy = h <= H ? 0.5 : Math.min(Math.max(viewer.cy, H / 2 / h), 1 - H / 2 / h);
+    Object.assign(p, { W, H, w, h, ccx: cx, ccy: cy, scale: s });
+    p.media.style.width = `${p.nw}px`;
+    p.media.style.height = `${p.nh}px`;
+    p.media.style.transform = `translate(${W / 2 - cx * w}px, ${H / 2 - cy * h}px) scale(${s})`;
+    p.media.style.visibility = "";
+    p.box.classList.toggle("can-pan", w > W + 1 || h > H + 1);
+  }
+  // Positions past an edge are pulled back, so the next drag starts from what is on screen.
+  const p0 = viewer.panes.find((p) => p.scale);
+  if (p0) { viewer.cx = p0.ccx; viewer.cy = p0.ccy; }
+  updateZoomLabel();
+}
+
+function zoomLimit() {
+  const p0 = viewer.panes.find((p) => p.fit);
+  return p0 ? Math.max(1, ZOOM_MAX / p0.fit) : ZOOM_MAX;
+}
+
+function updateZoomLabel() {
+  const p0 = viewer.panes.find((p) => p.scale);
+  $("v-pct").textContent = p0 ? `${Math.round(p0.scale * 100)}%` : "";
+  $("v-out").disabled = $("v-fit").disabled = viewer.z <= 1.0001;
+  $("v-in").disabled = viewer.z >= zoomLimit() - 0.0001;
+}
+
+// Zoom to z, keeping the point at (mx, my) in pane p where it is (the box's centre if no point is given).
+function zoomTo(z, p = viewer.panes.find((q) => q.scale), mx, my) {
+  z = Math.min(Math.max(z, 1), zoomLimit());
+  if (p && p.scale) {
+    if (mx === undefined) { mx = p.W / 2; my = p.H / 2; }
+    const fx = p.ccx + (mx - p.W / 2) / p.w;
+    const fy = p.ccy + (my - p.H / 2) / p.h;
+    const s = p.fit * z;
+    viewer.cx = fx - (mx - p.W / 2) / (p.nw * s);
+    viewer.cy = fy - (my - p.H / 2) / (p.nh * s);
+  }
+  viewer.z = z;
+  layoutViewer();
+}
+
+function actualSize(p = viewer.panes.find((q) => q.fit), mx, my) { if (p) zoomTo(1 / p.fit, p, mx, my); }
+
+function attachPanZoom(pane) {
+  const box = pane.box;
+  box.addEventListener("wheel", (e) => {
+    if (!pane.scale) return;
+    e.preventDefault();
+    const r = box.getBoundingClientRect();
+    zoomTo(viewer.z * Math.exp(-e.deltaY * 0.0015), pane, e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
+  box.addEventListener("dblclick", (e) => {
+    const r = box.getBoundingClientRect();
+    if (!pane.scale || pane.media.tagName === "VIDEO" && e.clientY > r.bottom - 56) return;  // the video's controls
+    if (viewer.z > 1.0001) { resetZoom(); layoutViewer(); } else actualSize(pane, e.clientX - r.left, e.clientY - r.top);
+  });
+  let drag = null;
+  box.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !pane.scale || !box.classList.contains("can-pan")) return;
+    const r = box.getBoundingClientRect();
+    if (pane.media.tagName === "VIDEO" && e.clientY > r.bottom - 56) return;  // the video's own controls
+    drag = { x: e.clientX, y: e.clientY, cx: viewer.cx, cy: viewer.cy };
+    box.setPointerCapture(e.pointerId);
+    box.classList.add("panning");
+  });
+  box.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    viewer.cx = drag.cx - (e.clientX - drag.x) / pane.w;
+    viewer.cy = drag.cy - (e.clientY - drag.y) / pane.h;
+    layoutViewer();
+  });
+  const end = () => { drag = null; box.classList.remove("panning"); };
+  box.addEventListener("pointerup", end);
+  box.addEventListener("pointercancel", end);
+}
+
+// Side by side, the two videos play, pause and seek together.
+function syncVideo(v) {
+  const others = () => viewer.panes.map((p) => p.media).filter((m) => m && m !== v && m.tagName === "VIDEO");
+  v.addEventListener("play", () => { if (!viewer.syncing) others().forEach((o) => { if (o.paused) o.play().catch(() => {}); }); });
+  v.addEventListener("pause", () => { if (!viewer.syncing) others().forEach((o) => { if (!o.paused) o.pause(); }); });
+  v.addEventListener("seeked", () => {
+    if (viewer.syncing) return;
+    viewer.syncing = true;
+    others().forEach((o) => { if (Math.abs(o.currentTime - v.currentTime) > 0.25) o.currentTime = v.currentTime; });
+    setTimeout(() => { viewer.syncing = false; }, 300);
+  });
 }
 
 function viewerMessage(title, text, f) {
@@ -393,36 +553,71 @@ function viewerMessage(title, text, f) {
 }
 
 function markViewerKeep() {
-  const f = ui.group.files[viewer.i];
+  const f = ui.group.files[viewer.a];
   const kept = f && f.path === ui.keep;
   $("v-keep").setAttribute("aria-pressed", kept ? "true" : "false");
   $("v-keep").textContent = kept ? "Keeping this" : "Keep this";
+  document.querySelectorAll(".v-pane-head [data-path]").forEach((b) => {
+    const k = b.dataset.path === ui.keep;
+    b.setAttribute("aria-pressed", k ? "true" : "false");
+    b.textContent = k ? "Keeping" : "Keep";
+  });
 }
 
-$("v-prev").addEventListener("click", () => showInViewer(viewer.i - 1));
-$("v-next").addEventListener("click", () => showInViewer(viewer.i + 1));
+function stepViewer(by, left) {
+  if (viewer.compare) {
+    if (left) viewer.a = stepOther(viewer.a, by, viewer.b); else viewer.b = stepOther(viewer.b, by, viewer.a);
+  } else {
+    viewer.a = wrap(viewer.a + by);
+  }
+  renderViewer();
+}
+
+function toggleCompare() {
+  if (ui.group.files.length < 2) return;
+  viewer.compare = !viewer.compare;
+  if (viewer.compare) {
+    // Compare against the copy that would be kept, or the next one if this is it.
+    const k = ui.group.files.findIndex((f) => f.path === ui.keep);
+    viewer.b = k >= 0 && k !== viewer.a ? k : stepOther(viewer.a, 1, viewer.a);
+  }
+  renderViewer();
+}
+
+$("v-prev").addEventListener("click", () => stepViewer(-1));
+$("v-next").addEventListener("click", () => stepViewer(1));
+$("v-in").addEventListener("click", () => zoomTo(viewer.z * 1.25));
+$("v-out").addEventListener("click", () => zoomTo(viewer.z / 1.25));
+$("v-fit").addEventListener("click", () => { resetZoom(); layoutViewer(); });
+$("v-actual").addEventListener("click", () => actualSize());
+$("v-compare").addEventListener("click", toggleCompare);
 $("v-close").addEventListener("click", () => $("viewer").close());
-$("v-open").addEventListener("click", () => api().open_file(ui.group.files[viewer.i].path));
+$("v-open").addEventListener("click", () => api().open_file(ui.group.files[viewer.a].path));
 $("v-keep").addEventListener("click", () => {
-  ui.keep = ui.group.files[viewer.i].path;
+  ui.keep = ui.group.files[viewer.a].path;
   markKeeper();
   markViewerKeep();
 });
 $("viewer").addEventListener("keydown", (e) => {
-  if (e.target.tagName === "VIDEO" && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.shiftKey) {
-    // Arrows seek inside a focused video; the buttons (or clicking away) still switch copies.
-    return;
-  }
-  if (e.key === "ArrowLeft") { e.preventDefault(); showInViewer(viewer.i - 1); }
-  else if (e.key === "ArrowRight") { e.preventDefault(); showInViewer(viewer.i + 1); }
-  else if (e.key === " " && e.target.tagName !== "BUTTON" && e.target.tagName !== "VIDEO") {
-    const v = $("v-stage").querySelector("video");
-    if (v) { e.preventDefault(); v.paused ? v.play() : v.pause(); }
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.target.tagName === "VIDEO" && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;  // its own seeking
+  const k = e.key;
+  if (k === "ArrowLeft" || k === "ArrowRight") { e.preventDefault(); stepViewer(k === "ArrowLeft" ? -1 : 1, e.shiftKey); }
+  else if (k === "+" || k === "=") { e.preventDefault(); zoomTo(viewer.z * 1.25); }
+  else if (k === "-" || k === "_") { e.preventDefault(); zoomTo(viewer.z / 1.25); }
+  else if (k === "0") { resetZoom(); layoutViewer(); }
+  else if (k === "1") actualSize();
+  else if (k === "c" || k === "C") toggleCompare();
+  else if (k === " " && e.target.tagName !== "BUTTON" && e.target.tagName !== "VIDEO") {
+    const vids = viewer.panes.map((p) => p.media).filter((m) => m && m.tagName === "VIDEO");
+    if (vids.length) { e.preventDefault(); const play = vids[0].paused; vids.forEach((v) => (play ? v.play() : v.pause())); }
   }
 });
+window.addEventListener("resize", () => { if ($("viewer").open) layoutViewer(); });
 $("viewer").addEventListener("close", () => {
-  $("v-stage").replaceChildren();  // stops a playing video
-  const path = ui.group?.files[viewer.i]?.path;
+  $("v-panes").replaceChildren();  // stops any playing video
+  viewer.panes = [];
+  const path = ui.group?.files[viewer.a]?.path;
   if (path) document.querySelector(`#cards .card[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "nearest" });
 });
 
