@@ -54,8 +54,11 @@ def main() -> int:
             check("2019 trip/sunset.jpg" == rel(sunset.members[0][0]), "the original, not a framed copy, is suggested")
 
         harbour = ("similar", frozenset({"2019 trip/harbour.jpg", "2024 backup/harbour_crop.jpg",
-                                         "2024 backup/harbour_square.jpg", "2024 backup/harbour_small.jpg"}))
-        check(harbour in sets, "cropped copies (middle, square, cut and shrunk) join their original")
+                                         "2024 backup/harbour_square.jpg", "2024 backup/harbour_small.jpg",
+                                         "2024 backup/harbour_detail.jpg", "2024 backup/harbour_tiny.jpg"}))
+        got = next((fs for k, fs in sets if k == "similar" and "2019 trip/harbour.jpg" in fs), frozenset())
+        check(harbour in sets, "cropped copies (middle, square, shrunk, 4% and 2% of the photo) join their original "
+                               f"(missing {sorted(harbour[1] - got)}, extra {sorted(got - harbour[1])})")
         if harbour in sets:
             check("cropped" in sets[harbour].detail, f"photo set says the copies are cropped ({sets[harbour].detail})")
             check(keeper.get(harbour) == "2019 trip/harbour.jpg", "cropped copies: the whole picture is suggested")
@@ -75,6 +78,14 @@ def main() -> int:
         if videos in sets:
             d = sets[videos].detail
             check("trimmed" in d and "mirrored" in d and "rotated" in d, f"video set says how copies differ ({d})")
+        street = ("similar", frozenset({"2019 trip/street.mp4", "2024 backup/street_zoom.mp4",
+                                        "2024 backup/street_vertical.mp4"}))
+        got = next((fs for k, fs in sets if k == "similar" and "2019 trip/street.mp4" in fs), frozenset())
+        check(street in sets, f"cropped videos (zoomed, cut to vertical) join their original "
+                              f"(missing {sorted(street[1] - got)}, extra {sorted(got - street[1])})")
+        if street in sets:
+            check("cropped" in sets[street].detail, f"video set says the copies are cropped ({sets[street].detail})")
+            check(keeper.get(street) == "2019 trip/street.mp4", "cropped videos: the uncropped original is suggested")
         check("2024 backup/other_take.mp4" not in all_rel, "a different video against the same background: no match")
 
         m = res.meta[root / "2019 trip" / "beach.jpg"]

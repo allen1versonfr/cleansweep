@@ -249,7 +249,7 @@ function card(f, n) {
   const facts = el("dl", { class: "facts" });
   const fact = (k, v, cls) => { facts.append(el("dt", { text: k }), el("dd", { class: cls, text: v })); };
   fact("Size", size(f.size));
-  if (f.width) fact("Resolution", `${f.width} × ${f.height}${f.bars ? " with black bars" : ""}${f.sharpest ? ", sharpest" : ""}`,
+  if (f.width) fact("Resolution", `${f.width} × ${f.height}${f.bars ? (f.kind === "video" ? " with black bars" : " with a border") : ""}${f.cropped ? ", cropped" : ""}${f.sharpest ? ", sharpest" : ""}`,
                     f.sharpest ? "best" : null);
   if (f.duration) fact("Length", secs(f.duration));
   fact("Taken", date(f.taken));

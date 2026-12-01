@@ -95,7 +95,9 @@ class Session:
                 "sub": sub.name, "inner": rel[len(sub.name) + 1:],
                 "sub_date": res.ages[sub][0], "oldest_sub": sub == oldest,
                 "kind": m.kind, "size": m.size, "width": m.width, "height": m.height,
-                "bars": bool(m.picture_pixels and m.width and m.height and m.picture_pixels < m.width * m.height * 0.97),
+                "bars": bool(m.shown is None and m.picture_pixels and m.width and m.height  # a crop's edge isn't a frame
+                             and m.picture_pixels < m.width * m.height * 0.97),
+                "cropped": m.shown is not None,
                 "duration": m.duration, "taken": m.taken, "camera": m.camera, "mtime": m.mtime,
                 "suggested": p == keep,
                 "sharpest": g.kind == "similar" and unique_best and m.pixels == max(px),

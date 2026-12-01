@@ -24,21 +24,24 @@ GROUP_MAX = 40        # a key shared by more photos than this is a plain texture
 MIN_VOTES = 6         # shared keys before two photos are lined up
 MIN_INLIERS = 25      # points that agree on one placement
 MAX_TURN = 0.03       # radians: a crop isn't rotated
-CROP_MIN, CROP_MAX = 0.2, 0.92  # share of the bigger photo the crop covers; above that it's the whole picture
+CROP_MIN, CROP_MAX = 0.01, 0.92  # share of the bigger photo the crop covers; above that it's the whole picture
 
 
 def available() -> bool:
     return cv2 is not None
 
 
-def features(gray):
-    """ORB points of a prepared grayscale picture (PIL image): (points scaled to SIDE, descriptors, size)."""
+def features(gray, side: int = SIDE, n: int = FEATURES, small: int = 480):
+    """ORB points of a prepared grayscale picture (PIL image), searched at about `side` pixels (long side), or
+    enlarged to `small` if it's smaller than that: a tiny crop has too few corners at its own size. Returns
+    (points, descriptors, searched size)."""
     a = np.asarray(gray)
     h, w = a.shape
-    k = SIDE / max(h, w)
-    if k < 1:
-        a = cv2.resize(a, (max(1, round(w * k)), max(1, round(h * k))), interpolation=cv2.INTER_AREA)
-    orb = cv2.ORB_create(nfeatures=FEATURES, fastThreshold=10)
+    k = side / max(h, w) if max(h, w) > side else max(1.0, small / max(h, w))
+    if k != 1:
+        a = cv2.resize(a, (max(1, round(w * k)), max(1, round(h * k))),
+                       interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
+    orb = cv2.ORB_create(nfeatures=n, fastThreshold=10)
     kps, des = orb.detectAndCompute(a, None)
     if des is None or len(kps) < MIN_INLIERS:
         return None
@@ -99,3 +102,73 @@ def place(fa, fb):
             box = (max(0.0, x0 / bw), max(0.0, y0 / bh), min(1.0, x1 / bw), min(1.0, y1 / bh))
             return small, big, box
     return None
+
+
+TEMPLATE_SIDE = 1000  # the bigger photo is searched at about this size
+TEMPLATE_MIN = 0.85   # correlation needed where the crop fits
+
+
+def _fit(b, s, fracs):
+    """(score, width share, box) for template `s` shrunk to each width share in `fracs` and slid over `b`, best
+    first, or None for a plain template."""
+    bh, bw = b.shape
+    sh, sw = s.shape
+    out = []
+    for frac in fracs:
+        tw = round(bw * frac)
+        th = round(tw * sh / sw)
+        share = tw * th / (bw * bh)
+        if th > bh or th < 10 or tw < 10 or not CROP_MIN <= share <= CROP_MAX:
+            continue
+        t = cv2.resize(s, (tw, th), interpolation=cv2.INTER_AREA)
+        if t.std() < 8:
+            return None  # a plain crop (sky, a wall) fits anywhere: not evidence
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(b, t, cv2.TM_CCOEFF_NORMED))
+        out.append((score, frac, (x / bw, y / bh, (x + tw) / bw, (y + th) / bh)))
+    return sorted(out, reverse=True)
+
+
+def _shrink(a, side):
+    k = side / max(a.shape)
+    return cv2.resize(a, (round(a.shape[1] * k), round(a.shape[0] * k)), interpolation=cv2.INTER_AREA) if k < 1 else a
+
+
+def place_by_template(small, big):
+    """Slide `small` (PIL grayscale), shrunk to a range of sizes, over `big` and keep the best fit: for crops too
+    small to line up by their points (under about a fifth of the photo). Too slow for every pair of photos, so the
+    scanner only runs it on photos taken at the same moment. All sizes are tried on a small copy first, then the best two again at full
+    size. Returns the box in big's 0-1 coordinates, or None."""
+    big_a = np.asarray(big, np.float32)
+    s = np.asarray(small, np.float32)
+    rough = _fit(_shrink(big_a, TEMPLATE_SIDE // 2), s, np.geomspace(0.08, 0.96, 30))
+    if not rough or rough[0][0] < TEMPLATE_MIN - 0.15:
+        return None
+    fine = _fit(_shrink(big_a, TEMPLATE_SIDE), s,
+                sorted({f * k for _, f, _ in rough[:2] for k in (0.96, 0.98, 1.0, 1.02, 1.04)}))
+    if not fine or fine[0][0] < TEMPLATE_MIN:
+        return None
+    return fine[0][2]
+
+
+def refine(small, big, box):
+    """Re-fit `small` around `box` in `big` (both PIL grayscale, big at the size it will be compared at), in steps
+    of half a percent, so the pixel check lines up to the pixel. Returns the improved box (0-1 coordinates)."""
+    b = np.asarray(big, np.float32)
+    s = np.asarray(small, np.float32)
+    bh, bw = b.shape
+    sh, sw = s.shape
+    x0, y0, x1, y1 = box[0] * bw, box[1] * bh, box[2] * bw, box[3] * bh
+    m = int(0.06 * (x1 - x0)) + 6
+    rx, ry = max(0, int(x0) - m), max(0, int(y0) - m)
+    region = b[ry:min(bh, int(y1) + m), rx:min(bw, int(x1) + m)]
+    best = (-2.0, box)
+    for k in np.linspace(0.97, 1.03, 13):
+        tw = round((x1 - x0) * k)
+        th = round(tw * sh / sw)
+        if tw < 10 or th < 10 or tw > region.shape[1] or th > region.shape[0]:
+            continue
+        t = cv2.resize(s, (tw, th), interpolation=cv2.INTER_AREA if tw < sw else cv2.INTER_CUBIC)
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, t, cv2.TM_CCOEFF_NORMED))
+        if score > best[0]:
+            best = (score, ((rx + x) / bw, (ry + y) / bh, (rx + x + tw) / bw, (ry + y + th) / bh))
+    return best[1], best[0]

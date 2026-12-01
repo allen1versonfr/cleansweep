@@ -78,11 +78,14 @@ class Meta:
     duration: float | None = None  # seconds, videos only
     orientation: int = 1          # EXIF orientation tag
     picture_pixels: int | None = None  # videos: pixels inside any black bars, once the video has been fingerprinted
+    shown: int | None = None           # a crop: pixels of the original's picture it still shows
 
     @property
     def pixels(self) -> int:
-        """How much picture there is: black bars added around a video copy don't count."""
-        return self.picture_pixels or (self.width or 0) * (self.height or 0)
+        """How much picture there is: black bars and frames don't count, and a crop counts only the part of the
+        original it shows, even if it was enlarged afterwards."""
+        own = self.picture_pixels or (self.width or 0) * (self.height or 0)
+        return min(own, self.shown) if self.shown is not None else own
 
     @property
     def content_date(self) -> float:
@@ -256,7 +259,7 @@ def _trim(g):
     return box
 
 
-def _picture(path: Path, side: int, orientation: int, mode: str = "L"):
+def _picture(path: Path, side: int, orientation: int, mode: str = "L", trim: bool = True):
     """The picture upright, plain borders trimmed, at about `side` pixels (JPEGs decode at a fraction of full
     size). Returns (picture, share of the image left after trimming)."""
     with Image.open(path) as img:
@@ -264,7 +267,7 @@ def _picture(path: Path, side: int, orientation: int, mode: str = "L"):
         g = img.convert(mode)
     for op in _TRANSPOSE.get(orientation, []):
         g = g.transpose(Image.Transpose(op))
-    box = _trim(g if mode == "L" else g.convert("L"))
+    box = _trim(g if mode == "L" else g.convert("L")) if trim else None
     if not box:
         return g, 1.0
     return g.crop(box), (box[2] - box[0]) * (box[3] - box[1]) / (g.width * g.height)
@@ -368,6 +371,7 @@ def _same_pixels(p1: Path, p2: Path) -> bool:
 
 
 EDITED = "colours, brightness or a small mark edited"
+SAME_MOMENT_MAX = 30  # photos with one date taken, above which the small-crop search skips them
 
 
 def _same_picture(a, b) -> tuple[int, bool] | None:
@@ -380,19 +384,47 @@ def _same_picture(a, b) -> tuple[int, bool] | None:
     return None
 
 
+CROP_EDIT_MAX = 16    # edited crops, after their colours are matched: real ones measured 1-14, wrong ones 27+
+
+
+def _colours_like(src, ref):
+    """`src` with each colour channel remapped so its values are distributed like `ref`'s."""
+    s, r = np.asarray(src), np.asarray(ref)
+    out = np.empty_like(s)
+    for c in range(3):
+        v = s[..., c].ravel()
+        target = np.sort(r[..., c].ravel())[np.linspace(0, r[..., c].size - 1, v.size).astype(int)]
+        ch = np.empty_like(v)
+        ch[np.argsort(v, kind="stable")] = target
+        out[..., c] = ch.reshape(s.shape[:2])
+    return Image.fromarray(out)
+
+
 def compare_crop(small: Path, ms: Meta, big: Path, mb: Meta, box) -> tuple[int, set[str]] | None:
-    """Is `small` the part of `big` inside `box` (0-1 coordinates of big's trimmed picture)?"""
+    """Is `small` the part of `big` inside `box` (0-1 coordinates of big, untrimmed: a crop can cut a frame)?"""
     try:
-        a, _ = _picture(small, PIXEL_SIZE * 2, ms.orientation, "RGB")
-        b, _ = _picture(big, PIXEL_SIZE * 4, mb.orientation, "RGB")
+        a, _ = _picture(small, PIXEL_SIZE * 2, ms.orientation, "RGB", trim=False)  # a crop's edge isn't a frame
+        # Load the big photo sharp enough that the cut-out region still has PIXEL_SIZE pixels of detail.
+        side = min(6000, round(PIXEL_SIZE * 2 / max(0.01, min(box[2] - box[0], box[3] - box[1]))))
+        b, _ = _picture(big, side, mb.orientation, "RGB", trim=False)
+        box, fit = cropmatch.refine(a.convert("L"), b.convert("L"), box)
         w, h = b.size
         b = b.crop((round(box[0] * w), round(box[1] * h), round(box[2] * w), round(box[3] * h)))
-        a = a.resize((PIXEL_SIZE, PIXEL_SIZE), Image.BOX)
-        b = b.resize((PIXEL_SIZE, PIXEL_SIZE), Image.BOX)
-        same = _same_picture(a, b)
-        if same is None:
-            return None
-        return same[0], {"cropped"} | ({EDITED} if same[1] else set())
+        # A small crop has little detail of its own: compare at half its size at most, so grain and JPEG noise
+        # (which a big photo averages away when shrunk) don't count.
+        n = max(48, min(PIXEL_SIZE, min(a.size + b.size) // 2))
+        a = a.resize((n, n), Image.BOX).resize((PIXEL_SIZE, PIXEL_SIZE), Image.BILINEAR)
+        b = b.resize((n, n), Image.BOX).resize((PIXEL_SIZE, PIXEL_SIZE), Image.BILINEAR)
+        diff = _block_diff(a.convert("L"), b.convert("L"))
+        if diff <= PIXEL_MAX:
+            return diff, {"cropped"}
+        # Brightness or colour edited. A crop with full detail gets the same shape check as whole photos; a small
+        # one, blurred up to size, would pass that by chance, so it gets the region's colours and must then line up
+        # nearly as closely as an unedited crop.
+        if n == PIXEL_SIZE and edited_blocks(a, b) <= EDIT_BAD_MAX:
+            return diff, {"cropped", EDITED}
+        diff = _block_diff(_colours_like(a, b).convert("L"), b.convert("L"))
+        return (diff, {"cropped", EDITED}) if diff <= CROP_EDIT_MAX else None
     except Exception:
         return None
 
@@ -512,23 +544,45 @@ def find_similar(images: list[Path], meta: dict[Path, Meta], progress=None) -> l
             if progress and (i % 20 == 0 or i == len(feats)):
                 progress("Looking for cropped photos", i, len(feats))
             try:
-                f = cropmatch.features(_picture(p, cropmatch.SIDE, meta[p].orientation)[0])
+                f = cropmatch.features(_picture(p, cropmatch.SIDE, meta[p].orientation, trim=False)[0])
             except Exception:
                 f = None
             if f:
                 orb[p] = f
-        cands = [(a, b) for a, b in cropmatch.candidates(orb) if find(a) != find(b)]
+        # Photos taken at the same moment (date taken within 2 s) also get the slower template search, which finds
+        # crops of any size. Gallery apps and editors keep the date taken when they crop.
+        timed = sorted((meta[p].taken, str(p), p) for p in feats if meta[p].taken)
+        same_time = set()
+        for i, (t, _, p) in enumerate(timed):
+            near = [q for t2, _, q in timed[i + 1:i + 1 + SAME_MOMENT_MAX] if t2 - t <= 2]
+            if len(near) < SAME_MOMENT_MAX:  # dozens at one moment is a bulk import that reset dates, not a shoot
+                same_time.update((p, q) if str(p) < str(q) else (q, p) for q in near)
+        cands = {(a, b) if str(a) < str(b) else (b, a) for a, b in cropmatch.candidates(orb)} | same_time
+        cands = sorted((c for c in cands if find(c[0]) != find(c[1])), key=lambda c: (str(c[0]), str(c[1])))
         for i, (a, b) in enumerate(cands, 1):
             if progress:
                 progress("Checking cropped photos", i, len(cands))
             if find(a) == find(b):
                 continue
-            placed = cropmatch.place(orb[a], orb[b])
-            if not placed:
+            placed = cropmatch.place(orb[a], orb[b]) if a in orb and b in orb else None
+            if placed:
+                small, big = (a, b) if placed[0] == 0 else (b, a)
+                box = placed[2]
+            elif (a, b) in same_time:
+                small, big = (a, b) if meta[a].pixels <= meta[b].pixels else (b, a)
+                try:
+                    box = cropmatch.place_by_template(_picture(small, 600, meta[small].orientation, trim=False)[0],
+                                                      _picture(big, cropmatch.TEMPLATE_SIDE, meta[big].orientation, trim=False)[0])
+                except Exception:
+                    box = None
+            else:
+                box = None
+            if not box:
                 continue
-            small, big = (a, b) if placed[0] == 0 else (b, a)
-            r = compare_crop(small, meta[small], big, meta[big], placed[2])
+            r = compare_crop(small, meta[small], big, meta[big], box)
             if r:
+                share = (box[2] - box[0]) * (box[3] - box[1])
+                meta[small].shown = min(meta[small].shown or 1 << 62, int(meta[big].pixels * share))
                 join(small, big, r)
 
     groups = defaultdict(list)
@@ -645,12 +699,19 @@ def scan(root: Path, all_files: bool = False, similar: bool = True, progress=Non
     distinct = [p for p in files if exact_of.get(p, [p])[0] == p]
     if similar and Image is not None:
         for g, diff, how in find_similar([p for p in distinct if meta[p].kind == "image"], meta, progress):
+            for p in g:
+                for copy in exact_of.get(p, [p]):
+                    meta[copy].shown = meta[p].shown
             add_similar(g, pixel_diff=diff, detail=how)
     if similar and videomatch.available():
-        groups_v, picture = videomatch.find_same_videos([p for p in distinct if meta[p].kind == "video"], progress)
+        groups_v, picture, crops = videomatch.find_same_videos([p for p in distinct if meta[p].kind == "video"],
+                                                               progress)
         for p, px in picture.items():
             for copy in exact_of.get(p, [p]):
                 meta[copy].picture_pixels = px
+        for small, (big, share) in crops.items():
+            for copy in exact_of.get(small, [small]):
+                meta[copy].shown = int(meta[big].pixels * share)
         for g, detail in groups_v:
             add_similar(g, detail=detail)
 

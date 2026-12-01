@@ -16,6 +16,8 @@ import sys
 import zlib
 from pathlib import Path
 
+import cropmatch
+
 try:
     import cv2
     import numpy as np
@@ -43,9 +45,10 @@ def _cv_path(path: Path) -> str:
     return buf.value if 0 < n < len(buf) else s
 
 
-def signature(path: Path) -> tuple[bytes, int] | None:
-    """(the video's fingerprint, compressed; pixels of picture inside any black bars), or None if OpenCV can't
-    read it."""
+def signature(path: Path, box=None, times=None) -> tuple[bytes, int, list] | None:
+    """(the video's fingerprint, compressed; pixels of picture inside any black bars; ORB points of three frames,
+    for finding cropped copies), or None if OpenCV can't read it. With `box` (0-1 coordinates of the frame), the
+    fingerprint is of that region only, at the given frame `times` if any: used to check a cropped copy."""
     if cv2 is None:
         return None
     grabbed = []
@@ -59,8 +62,7 @@ def signature(path: Path) -> tuple[bytes, int] | None:
                 return None
             dur = n / fps
             step = max(VSIG_STEP, dur / VSIG_FRAMES)
-            for i in range(max(1, int(dur / step))):
-                t = step * (i + 0.5)
+            for t in (times if times is not None else [step * (i + 0.5) for i in range(max(1, int(dur / step)))]):
                 cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
                 ok, fr = cap.read()
                 if ok and fr is not None:
@@ -71,6 +73,22 @@ def signature(path: Path) -> tuple[bytes, int] | None:
         return None
     if len(grabbed) < 2:
         return None
+    if box is not None:
+        h, w = grabbed[0][1].shape
+        x0, y0, x1, y1 = round(box[0] * w), round(box[1] * h), round(box[2] * w), round(box[3] * h)
+        grabbed = [(t, g[y0:y1, x0:x1]) for t, g in grabbed if g.shape == (h, w)]
+        out = [struct.pack("<fH", dur, len(grabbed))]
+        for t, g in grabbed:
+            out.append(struct.pack("<f", t) + cv2.resize(g, (VSIG_SIDE, VSIG_SIDE), interpolation=cv2.INTER_AREA).tobytes())
+        return zlib.compress(b"".join(out)), int((y1 - y0) * (x1 - x0)), []
+    points = []
+    for k in (len(grabbed) // 4, len(grabbed) // 2, 3 * len(grabbed) // 4):
+        try:
+            f = cropmatch.features(grabbed[k][1])
+        except Exception:
+            f = None
+        if f:
+            points.append(f)
     acc = np.zeros_like(grabbed[0][1])
     for _, g in grabbed:
         if g.shape == acc.shape:
@@ -82,7 +100,7 @@ def signature(path: Path) -> tuple[bytes, int] | None:
     for t, g in grabbed:
         g = g[y0:y1, x0:x1] if g.shape == acc.shape else g
         out.append(struct.pack("<f", t) + cv2.resize(g, (VSIG_SIDE, VSIG_SIDE), interpolation=cv2.INTER_AREA).tobytes())
-    return zlib.compress(b"".join(out)), int((y1 - y0) * (x1 - x0))
+    return zlib.compress(b"".join(out)), int((y1 - y0) * (x1 - x0)), points
 
 
 def unpack(blob: bytes | None):
@@ -199,7 +217,7 @@ def flags(st: dict) -> set[str]:
 
 
 def label(fl: set[str]) -> str:
-    bits = [f for f in ("trimmed", "rotated", "mirrored") if f in fl]
+    bits = [f for f in ("trimmed", "cropped", "rotated", "mirrored") if f in fl]
     text = "same video, re-encoded" + (f" (some copies {' and '.join(bits)})" if bits else "")
     if "static" in fl:
         text += "; it barely moves, so watch them before deciding"
@@ -220,12 +238,13 @@ def _popcount64(x):
     return np.unpackbits(x.view(np.uint8).reshape(*x.shape, 8), axis=-1).sum(-1)
 
 
-def find_same_videos(videos: list[Path], progress=None) -> tuple[list[tuple[list[Path], str]], dict[Path, int]]:
-    """(groups of videos that are the same video re-encoded, each with a short description;
-    picture pixels of every video read, not counting black bars)."""
+def find_same_videos(videos: list[Path], progress=None):
+    """(groups of videos that are the same video re-encoded, each with a short description; picture pixels of every
+    video read, not counting black bars; {cropped copy: (the video it was cut from, share of its frame)})."""
+    crops: dict[Path, tuple[Path, float]] = {}
     if cv2 is None:
-        return [], {}
-    sigs, picture = {}, {}
+        return [], {}, crops
+    sigs, picture, points = {}, {}, {}
     for i, p in enumerate(videos, 1):
         if progress:
             progress("Fingerprinting videos", i, len(videos))
@@ -233,9 +252,11 @@ def find_same_videos(videos: list[Path], progress=None) -> tuple[list[tuple[list
         u = unpack(sig[0]) if sig else None
         if u is not None:
             sigs[p], picture[p] = u, sig[1]
+            if sig[2]:
+                points[p] = sig[2]
     paths = list(sigs)
     if len(paths) < 2:
-        return [], picture
+        return [], picture, crops
 
     # Candidate search: each frame's 64-bit key; videos sharing several close keys get the full check.
     keys = [_frame_keys(sigs[p][2])[sigs[p][3]] for p in paths]
@@ -270,7 +291,30 @@ def find_same_videos(videos: list[Path], progress=None) -> tuple[list[tuple[list
                 parent[ri] = rj
                 found[rj] = found.pop(ri, set()) | found.get(rj, set()) | flags(st)
 
+    # Cropped copies (a vertical cut for phones, a zoom): line up a frame of each by its ORB points, fingerprint the
+    # bigger video again inside that region only, and the usual frame-by-frame check decides.
+    index = {p: i for i, p in enumerate(paths)}
+    pooled = {p: (None, np.concatenate([f[1] for f in fs]), None) for p, fs in points.items()}
+    cands = [(a, b) for a, b in cropmatch.candidates(pooled) if find(index[a]) != find(index[b])]
+    for n, (a, b) in enumerate(cands, 1):
+        if progress:
+            progress("Checking cropped videos", n, len(cands))
+        if find(index[a]) == find(index[b]):
+            continue
+        placed = next((pl for fa in points[a] for fb in points[b] if (pl := cropmatch.place(fa, fb))), None)
+        if not placed:
+            continue
+        small, big = (a, b) if placed[0] == 0 else (b, a)
+        cut = signature(big, placed[2], [float(t) for t in sigs[big][1]])
+        st = match(sigs[small], unpack(cut[0]) if cut else None)
+        if st and st["ok"]:
+            box = placed[2]
+            crops[small] = (big, (box[2] - box[0]) * (box[3] - box[1]))
+            ri, rj = find(index[small]), find(index[big])
+            parent[ri] = rj
+            found[rj] = found.pop(ri, set()) | found.get(rj, set()) | flags(st) | {"cropped"}
+
     groups: dict[int, list[Path]] = {}
     for i, p in enumerate(paths):
         groups.setdefault(find(i), []).append(p)
-    return [(g, label(found.get(r, set()))) for r, g in groups.items() if len(g) > 1], picture
+    return [(g, label(found.get(r, set()))) for r, g in groups.items() if len(g) > 1], picture, crops

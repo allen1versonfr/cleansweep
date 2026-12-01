@@ -14,7 +14,7 @@ def photo(seed: int) -> Image.Image:
     return Image.fromarray(base).resize((1600, 1200), Image.BICUBIC)
 
 
-def scene(seed: int, w: int = 1800, h: int = 1200) -> Image.Image:
+def scene(seed: int, w: int = 1800, h: int = 1200, grain: int = 12) -> Image.Image:
     """A photo with real detail (shapes, edges, grain), as crops are found by their corners."""
     r = np.random.default_rng(seed)
     img = Image.fromarray(r.integers(0, 255, (10, 15, 3)).astype(np.uint8)).resize((w, h), Image.BICUBIC)
@@ -29,8 +29,8 @@ def scene(seed: int, w: int = 1800, h: int = 1200) -> Image.Image:
             d.ellipse((x, y, x + s, y + s), fill=c, outline=(0, 0, 0))
         else:
             d.line((x, y, x + s * 2, y + s), fill=c, width=4)
-    grain = np.asarray(img).astype(np.int16) + r.integers(-12, 12, (h, w, 1))
-    return Image.fromarray(np.clip(grain, 0, 255).astype(np.uint8))
+    noisy = np.asarray(img).astype(np.int16) + r.integers(-grain, grain + 1, (h, w, 1))
+    return Image.fromarray(np.clip(noisy, 0, 255).astype(np.uint8))
 
 
 def frames(seed: int, n: int = 60, size=(320, 240)):
@@ -48,8 +48,23 @@ def frames(seed: int, n: int = 60, size=(320, 240)):
         yield f
 
 
-def write(path: Path, imgs, fps=10, size=None, letterbox=0, mirror=False, rotate=0):
-    imgs = [np.ascontiguousarray(np.rot90(f, rotate)) for f in imgs]
+def street(seed: int, n: int = 60, size=(480, 360)):
+    """Like frames(), over a detailed background (same for every seed), so cropped copies have corners to find."""
+    w, h = size
+    bg = cv2.cvtColor(np.asarray(scene(98, w, h, grain=4)), cv2.COLOR_RGB2BGR)
+    r = np.random.default_rng(seed)
+    objs = [(r.uniform(0, w), r.uniform(0, h), r.uniform(-7, 7), r.uniform(-7, 7), int(r.integers(25, 60)),
+             tuple(int(c) for c in r.integers(0, 255, 3))) for _ in range(5)]
+    for i in range(n):
+        f = bg.copy()
+        for x, y, vx, vy, rad, col in objs:
+            cv2.circle(f, (int((x + vx * i) % w), int((y + vy * i) % h)), rad, col, -1)
+        yield f
+
+
+def write(path: Path, imgs, fps=10, size=None, letterbox=0, mirror=False, rotate=0, crop=None):
+    imgs = [np.ascontiguousarray(np.rot90(f if crop is None else f[crop[1]:crop[3], crop[0]:crop[2]], rotate))
+            for f in imgs]
     h, w = imgs[0].shape[:2]
     if size:
         w, h = size
@@ -107,10 +122,16 @@ def build(root: Path) -> Path:
         shot.save((old if n == 1 else new) / f"burst_{n}.jpg", quality=92)
     # Crops of one photo, and photos that share part of a picture without being a crop.
     o = scene(31)
-    o.save(old / "harbour.jpg", quality=92)
-    o.crop((270, 180, 1530, 1020)).save(new / "harbour_crop.jpg", quality=88)            # 70% from the middle
+    shot = Image.Exif()
+    shot.get_ifd(0x8769)[36867] = "2021:05:02 18:41:07"  # crops from a gallery app keep the date taken
+    o.save(old / "harbour.jpg", quality=92, exif=shot)
+    o.crop((270, 180, 1530, 1020)).resize((2400, 1600)).save(new / "harbour_crop.jpg", quality=88)  # 70%, enlarged
     o.crop((300, 0, 1500, 1200)).save(new / "harbour_square.jpg", quality=88)            # square crop
     o.crop((450, 200, 1650, 1000)).resize((480, 320)).save(new / "harbour_small.jpg", quality=70)  # cut and shrunk
+    o.crop((1100, 700, 1460, 940)).save(new / "harbour_detail.jpg", quality=88, exif=shot)  # 4% of the photo
+    o.crop((200, 150, 452, 318)).resize((210, 140)).save(new / "harbour_tiny.jpg", quality=85, exif=shot)  # 2%
+    o2 = scene(36)                                                                         # taken the same second,
+    o2.save(new / "harbour_next.jpg", quality=92, exif=shot)                               # different photo
     pano = scene(32, 2700, 1200)
     pano.crop((0, 0, 1800, 1200)).save(old / "pano_left.jpg", quality=90)                # overlapping halves of a
     pano.crop((900, 0, 2700, 1200)).save(new / "pano_right.jpg", quality=90)             # panorama: not a crop
@@ -132,6 +153,11 @@ def build(root: Path) -> Path:
     write(new / "clip_sideways.mp4", clip, rotate=1)                        # saved sideways (90 degrees)
     write(new / "clip_upside.mp4", clip, rotate=2)                          # upside down
     write(new / "other_take.mp4", frames(2))                                # same room, different video
+    walk = list(street(1))
+    write(old / "street.mp4", walk)
+    write(new / "street_zoom.mp4", walk, crop=(96, 72, 384, 288), size=(640, 480))   # zoomed in, saved bigger
+    write(new / "street_vertical.mp4", walk, crop=(140, 0, 342, 360))                # cut to 9:16 for phones
+    write(new / "street_other_vertical.mp4", street(2), crop=(140, 0, 342, 360))     # another take, cut the same
     write(new / "\u00e9t\u00e9 vid\u00e9o.mp4", frames(3))                   # non-ASCII name, no match
     shutil.copy2(new / "\u00e9t\u00e9 vid\u00e9o.mp4", old / "\u00e9t\u00e9 copy.mp4")
     return root

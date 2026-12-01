@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.0] - 2026-11-30
+
+Small crops and cropped videos.
+
+- Small crops are found, down to about 1% of the photo, when they kept the photo's date taken (crops from phone galleries and most editors do). Crops down to about a fifth of the photo are found either way.
+- Cropped videos are found: zoomed in, or cut to a vertical phone video.
+- A crop that was enlarged afterwards is no longer suggested over the whole picture. Cards say "cropped".
+
 ## [1.4.0] - 2026-11-30
 
 Cropped photos and rotated videos.
