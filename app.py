@@ -16,6 +16,7 @@ from pathlib import Path
 import webview
 
 import core
+import mediaserver
 import updater
 import videomatch
 from core import VIDEO_EXTS
@@ -112,6 +113,7 @@ class Api:
         self._thumbs: OrderedDict[str, str | None] = OrderedDict()
         self._thumb_lock = threading.Lock()
         self._selftest_out: Path | None = None
+        self._media = mediaserver.MediaServer()
 
     # ---------- start-up ----------
 
@@ -141,6 +143,7 @@ class Api:
         save_settings({"folder": str(root), "mode": mode, "all_files": all_files, "similar": similar})
         with self._thumb_lock:
             self._thumbs.clear()
+        self._media.forget_all()
         self._session.start_scan(root, all_files, similar, on_error=log_error)
         return {"ok": True}
 
@@ -198,6 +201,16 @@ class Api:
 
     # ---------- files ----------
 
+    def media(self, path: str) -> dict:
+        """Where the viewer loads a photo or video from. Only files found by the current scan are served."""
+        p = Path(path)
+        res = self._session.res
+        if res is None or p not in res.owner or not p.is_file():
+            return {"ok": False, "error": "That file is no longer where the scan found it."}
+        video = p.suffix.lower() in VIDEO_EXTS
+        return {"ok": True, "url": self._media.url(p), "video": video,
+                "playable": not video or mediaserver.playable(p)}
+
     def open_file(self, path: str) -> None:
         if Path(path).exists():
             os.startfile(path)
@@ -249,7 +262,10 @@ class Api:
 
     # ---------- build check ----------
 
-    def selftest_done(self, rendered: bool) -> None:
+    def selftest_media_url(self) -> str:
+        return self._media.url(resource("ui", "icon.png"))
+
+    def selftest_done(self, rendered: bool, viewer: bool = False) -> None:
         try:
             import pillow_heif  # noqa: F401
             heif = True
@@ -257,7 +273,8 @@ class Api:
             heif = False
         self._selftest_out.write_text(json.dumps({
             "version": VERSION, "pillow": core.Image is not None, "heif": heif, "opencv": videomatch.available(),
-            "icon": resource("assets", "icon.ico").exists(), "ui": bool(rendered)}), encoding="utf-8")
+            "icon": resource("assets", "icon.ico").exists(), "ui": bool(rendered), "viewer": bool(viewer)}),
+            encoding="utf-8")
         self._window.destroy()
 
 

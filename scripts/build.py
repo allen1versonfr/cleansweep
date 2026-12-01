@@ -51,7 +51,7 @@ def main() -> int:
         subprocess.run([str(exe), "--selftest", str(out)], timeout=120)
         got = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {"error": "no self-test result"}
     print("Self-test:", got)
-    missing = [k for k in ("pillow", "heif", "opencv", "icon", "ui") if not got.get(k)]
+    missing = [k for k in ("pillow", "heif", "opencv", "icon", "ui", "viewer") if not got.get(k)]
     if got.get("error") or missing or got.get("version") != ver:
         print(f"Self-test failed: {got.get('error') or ''} missing {missing or 'nothing'}, version {got.get('version')}")
         if "too long" in str(got.get("error", "")):

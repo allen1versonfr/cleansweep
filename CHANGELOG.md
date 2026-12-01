@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.6.0] - 2026-12-01
+
+View photos and videos inside CleanSweep.
+
+- **View** on a card, or clicking its preview, opens the copy full-window. Left and right arrows step through the set's copies, so they can be compared at full size.
+- Click a photo to see it at its own size and scroll around it. HEIC, TIFF and other photos Windows' browser engine can't show are converted on the fly.
+- Videos play inside the app, with seeking. MP4, MOV, WebM and MKV are supported, which covers phone and camera videos; older formats offer **Open with Windows** instead.
+- **Keep this** in the viewer chooses that copy as the keeper. V opens the chosen copy from the keyboard.
+- Files are handed to the window by a small server that only answers this PC and only serves files from the current scan.
+
 ## [1.5.0] - 2026-11-30
 
 Small crops and cropped videos.

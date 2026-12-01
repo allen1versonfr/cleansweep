@@ -91,7 +91,10 @@ window.addEventListener("pywebviewready", async () => {
     const img = document.querySelector(".brand img");
     if (!img.complete) await new Promise((done) => { img.onload = img.onerror = done; });
     const loaded = img.naturalWidth > 0;
-    api().selftest_done(loaded && document.querySelector(".brand span").offsetWidth > 0);
+    // The viewer: a picture loaded through the app's file server, as the viewer loads photos.
+    const probe = el("img", { src: await api().selftest_media_url() });
+    await new Promise((done) => { probe.onload = probe.onerror = done; });
+    api().selftest_done(loaded && document.querySelector(".brand span").offsetWidth > 0, probe.naturalWidth > 0);
   }
 });
 
@@ -258,6 +261,8 @@ function card(f, n) {
   fact("Folder age", `oldest item ${date(f.sub_date, false)}`);
 
   const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+  img.title = "View";
+  img.addEventListener("click", stop(() => openViewer(n)));
   const c = el("div", { class: "card", "data-path": f.path },
     img,
     el("label", { class: "pick" }, radio, `${n + 1}. Keep this`,
@@ -269,9 +274,9 @@ function card(f, n) {
     el("div", { class: "inner", title: f.rel, text: f.inner }),
     facts,
     el("div", { class: "card-actions" },
-      el("button", { type: "button", class: "btn small", text: "Open", onclick: stop(() => api().open_file(f.path)) }),
+      el("button", { type: "button", class: "btn small", text: "View", onclick: stop(() => openViewer(n)) }),
       el("button", { type: "button", class: "btn small", text: "Show in folder", onclick: stop(() => api().show_in_folder(f.path)) })));
-  c.addEventListener("click", (e) => { if (e.target === c || img.contains(e.target) || facts.contains(e.target)) radio.click(); });
+  c.addEventListener("click", (e) => { if (e.target === c || facts.contains(e.target)) radio.click(); });
   return c;
 }
 
@@ -314,16 +319,111 @@ $("back").addEventListener("click", () => { if (ui.current > 0) openSet(ui.curre
 $("finish").addEventListener("click", showSummary);
 
 document.addEventListener("keydown", (e) => {
-  if (ui.view !== "review" || e.ctrlKey || e.altKey || e.metaKey || $("updates").open) return;
+  if (ui.view !== "review" || e.ctrlKey || e.altKey || e.metaKey || $("updates").open || $("viewer").open) return;
   const tag = e.target.tagName;
   if (tag === "INPUT" && e.target.type === "text") return;
   if (e.key === "Enter" && tag !== "BUTTON") { e.preventDefault(); merge(); }
   else if (e.key === "s" || e.key === "S") skip();
   else if (e.key === "b" || e.key === "B") { if (ui.current > 0) openSet(ui.current - 1); }
+  else if (e.key === "v" || e.key === "V") {
+    const n = ui.group.files.findIndex((f) => f.path === ui.keep);
+    openViewer(Math.max(0, n));
+  }
   else if (/^[1-9]$/.test(e.key)) {
     const f = ui.group.files[Number(e.key) - 1];
     if (f) { ui.keep = f.path; markKeeper(); }
   }
+});
+
+// ---------- viewer ----------
+// Shows a set's copies full-window, one at a time, so they can be compared at full size and played.
+
+const viewer = { i: 0 };
+
+function openViewer(i) {
+  if (!ui.group || !ui.group.files.length) return;
+  if (!$("viewer").open) $("viewer").showModal();
+  showInViewer(i);
+}
+
+async function showInViewer(i) {
+  const files = ui.group.files;
+  viewer.i = (i + files.length) % files.length;
+  const f = files[viewer.i];
+  const stage = $("v-stage");
+  stage.classList.remove("actual");
+  stage.replaceChildren(el("p", { class: "v-msg", text: "Loading…" }));
+  $("v-name").textContent = f.name;
+  $("v-where").textContent = `${f.sub}\\${f.inner}`;
+  $("v-count").textContent = files.length > 1 ? `${viewer.i + 1} of ${files.length}` : "";
+  $("v-prev").hidden = $("v-next").hidden = files.length < 2;
+  $("v-keep").hidden = files.length < 2;
+  markViewerKeep();
+  $("v-hint").textContent = (files.length > 1 ? "Left and right arrows switch copies. " : "") +
+    (f.kind === "video" ? "Space plays and pauses. " : "Click the photo for full size. ") + "Esc closes.";
+
+  const m = await api().media(f.path);
+  if (files[viewer.i] !== f || !$("viewer").open) return;  // moved on while loading
+  if (!m.ok) { stage.replaceChildren(viewerMessage("Can't show this file", m.error, f)); return; }
+  const cantShow = () => stage.replaceChildren(viewerMessage(
+    m.video ? "This video can't play here" : "This photo can't be shown here",
+    m.video ? "Its video format is an older one that CleanSweep can't play. Phone and camera videos play here. " +
+      "Windows can open this one." : "Windows can open it.",
+    f));
+  if (m.video) {
+    if (!m.playable) { cantShow(); return; }
+    const v = el("video", { src: m.url, controls: "", autoplay: "", playsinline: "", "aria-label": f.name });
+    v.addEventListener("error", cantShow);
+    stage.replaceChildren(v);
+  } else {
+    const img = el("img", { src: m.url, alt: f.name, title: "Full size" });
+    img.addEventListener("error", cantShow);
+    img.addEventListener("click", () => {
+      stage.classList.toggle("actual");
+      img.title = stage.classList.contains("actual") ? "Fit to window" : "Full size";
+    });
+    stage.replaceChildren(img);
+  }
+}
+
+function viewerMessage(title, text, f) {
+  return el("div", { class: "v-msg" }, el("b", { text: title }), text,
+    el("div", {}, el("button", { type: "button", class: "btn", text: "Open with Windows",
+      onclick: () => api().open_file(f.path) })));
+}
+
+function markViewerKeep() {
+  const f = ui.group.files[viewer.i];
+  const kept = f && f.path === ui.keep;
+  $("v-keep").setAttribute("aria-pressed", kept ? "true" : "false");
+  $("v-keep").textContent = kept ? "Keeping this" : "Keep this";
+}
+
+$("v-prev").addEventListener("click", () => showInViewer(viewer.i - 1));
+$("v-next").addEventListener("click", () => showInViewer(viewer.i + 1));
+$("v-close").addEventListener("click", () => $("viewer").close());
+$("v-open").addEventListener("click", () => api().open_file(ui.group.files[viewer.i].path));
+$("v-keep").addEventListener("click", () => {
+  ui.keep = ui.group.files[viewer.i].path;
+  markKeeper();
+  markViewerKeep();
+});
+$("viewer").addEventListener("keydown", (e) => {
+  if (e.target.tagName === "VIDEO" && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.shiftKey) {
+    // Arrows seek inside a focused video; the buttons (or clicking away) still switch copies.
+    return;
+  }
+  if (e.key === "ArrowLeft") { e.preventDefault(); showInViewer(viewer.i - 1); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); showInViewer(viewer.i + 1); }
+  else if (e.key === " " && e.target.tagName !== "BUTTON" && e.target.tagName !== "VIDEO") {
+    const v = $("v-stage").querySelector("video");
+    if (v) { e.preventDefault(); v.paused ? v.play() : v.pause(); }
+  }
+});
+$("viewer").addEventListener("close", () => {
+  $("v-stage").replaceChildren();  // stops a playing video
+  const path = ui.group?.files[viewer.i]?.path;
+  if (path) document.querySelector(`#cards .card[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "nearest" });
 });
 
 // ---------- automatic ----------

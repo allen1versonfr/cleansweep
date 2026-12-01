@@ -33,6 +33,9 @@ One accent, the icon's teal. Used only for the main action on a screen, the sele
 Light is the icon's teal as is; dark lifts it (*chosen by the agent*) so it reads on near-black. Neutrals carry a
 slight teal tint so the window belongs to the icon.
 
+The viewer is always dark, in either theme, using the dark column: photos are judged against a neutral dark
+surround, as in any photo app (*chosen by the agent*).
+
 **Measured contrast (WCAG):** text 4.8:1 at worst (`--tx2` on `--raised`, light), accent 5.2:1 at worst, text on
 accent 6.1:1 (light) and 7.9:1 (dark). Warning and danger 5.3:1 at worst.
 

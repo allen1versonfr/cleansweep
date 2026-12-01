@@ -67,6 +67,21 @@
   </div>
 </dialog>
 
+<dialog id="viewer" class="viewer" aria-labelledby="v-name">
+  <div class="v-bar">
+    <div class="v-title"><span class="v-name" id="v-name"></span><span class="v-where" id="v-where"></span></div>
+    <span class="grow"></span>
+    <span class="v-count" id="v-count"></span>
+    <button type="button" class="btn small" id="v-keep" aria-pressed="false">Keep this</button>
+    <button type="button" class="btn small" id="v-open">Open with Windows</button>
+    <button type="button" class="btn small quiet" id="v-close">Close</button>
+  </div>
+  <div class="v-stage" id="v-stage"></div>
+  <button type="button" class="v-nav prev" id="v-prev" aria-label="Previous copy">&#8249;</button>
+  <button type="button" class="v-nav next" id="v-next" aria-label="Next copy">&#8250;</button>
+  <p class="v-hint" id="v-hint"></p>
+</dialog>
+
 <main id="main" tabindex="-1">
 
   <section class="state" id="v-welcome">

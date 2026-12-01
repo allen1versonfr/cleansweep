@@ -45,6 +45,7 @@ jobs:
         run: |
           python tests/test_core.py
           python tests/test_updater.py
+          python tests/test_media.py
 
       - name: Install Inno Setup
         shell: pwsh
@@ -67,7 +68,7 @@ jobs:
           Start-Process $exe -ArgumentList "--selftest", $out -Wait
           $got = Get-Content $out -Raw | ConvertFrom-Json
           Write-Host "Installed app: $($got | ConvertTo-Json -Compress)"
-          if ($got.version -ne $env:VERSION -or -not $got.pillow -or -not $got.opencv -or -not $got.ui) { Write-Host "::error::installed app self-test failed"; exit 1 }
+          if ($got.version -ne $env:VERSION -or -not $got.pillow -or -not $got.opencv -or -not $got.ui -or -not $got.viewer) { Write-Host "::error::installed app self-test failed"; exit 1 }
           $lnk = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Filter "CleanSweep.lnk" -Recurse
           if (-not $lnk) { Write-Host "::error::no Start menu shortcut"; exit 1 }
 

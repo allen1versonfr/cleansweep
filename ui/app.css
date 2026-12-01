@@ -130,6 +130,45 @@ dialog::backdrop { background: rgba(0, 0, 0, .35); }
 dialog .row { display: flex; gap: 8px; align-items: center; margin-top: 16px; }
 dialog pre { max-height: 220px; margin: 0 0 12px; font: 13.5px/1.5 var(--font); }
 
+/* ---------- viewer ----------
+   Always dark, whatever the Windows theme: photos are judged against a neutral dark surround, as in any photo app.
+   It reuses the dark theme's tokens so buttons and focus rings look the same as everywhere else. */
+dialog.viewer {
+  --bg: #0b100f; --panel: #162120; --raised: #1f2c2a; --line: #2a3936;
+  --tx0: #e7efed; --tx1: #b7c6c2; --tx2: #93a5a0; --accent: #45c4a9; --accent-2: #5fd3ba; --on-accent: #04201a;
+  width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0;
+  background: var(--bg); color: var(--tx0); box-shadow: none;
+}
+dialog.viewer[open] { display: flex; flex-direction: column; }
+dialog.viewer::backdrop { background: #0b100f; }
+.v-bar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.v-title { display: flex; flex-direction: column; min-width: 0; }
+.v-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v-where { font-size: 12.5px; color: var(--tx2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v-count { font-size: 13px; color: var(--tx1); margin-right: 4px; white-space: nowrap; }
+#v-keep[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.v-stage {
+  flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center;
+  overflow: hidden; padding: 12px 64px;
+}
+.v-stage img, .v-stage video { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.v-stage img { cursor: zoom-in; }
+/* Full size: the photo at its own pixels, scrolled with the wheel or scrollbars. */
+.v-stage.actual { display: block; overflow: auto; padding: 0; }
+.v-stage.actual img { max-width: none; max-height: none; margin: auto; cursor: zoom-out; }
+.v-stage .v-msg { text-align: center; max-width: 420px; color: var(--tx1); }
+.v-stage .v-msg b { display: block; color: var(--tx0); margin-bottom: 6px; }
+.v-stage .v-msg .btn { margin-top: 14px; }
+.v-nav {
+  position: absolute; top: 50%; width: 44px; height: 64px; margin-top: -8px; border: 1px solid var(--line);
+  border-radius: 8px; background: rgba(22, 33, 32, .85); color: var(--tx0); font: 28px/1 var(--font); cursor: pointer;
+}
+.v-nav:hover { background: var(--raised); }
+.v-nav.prev { left: 10px; }
+.v-nav.next { right: 10px; }
+.v-nav[hidden] { display: none; }
+.v-hint { margin: 0; padding: 6px 16px 10px; font-size: 12.5px; color: var(--tx2); text-align: center; }
+
 main { flex: 1; min-height: 0; display: flex; }
 main:focus { outline: none; }
 
@@ -204,7 +243,7 @@ main:focus { outline: none; }
   position: relative; aspect-ratio: 4 / 3; background: var(--raised);
   display: flex; align-items: center; justify-content: center; color: var(--tx2); font-size: 13px;
 }
-.preview img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.preview img { width: 100%; height: 100%; object-fit: contain; display: block; cursor: zoom-in; }
 .preview .len {
   position: absolute; right: 8px; bottom: 8px; padding: 1px 6px; border-radius: 4px;
   background: rgba(0, 0, 0, .7); color: #fff; font-size: 12px; font-weight: 600;

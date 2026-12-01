@@ -19,7 +19,8 @@ Windows 10 or 11, 64-bit. Windows may warn that the app is from an unknown publi
 
 1. **Choose folder…** and pick the folder that holds your subfolders, then **Scan**. CleanSweep remembers the folder for next time.
 2. Pick a mode:
-   - **Review each set**: every copy in a set is shown as a card with a large preview, the date taken, camera, resolution, video length and size. The suggested keeper is selected; click another card to keep that one instead, then **Merge** or **Skip**. The list on the left shows every set and what you did with it. Keys: 1–9 pick, Enter merge, S skip, B back.
+   - **Review each set**: every copy in a set is shown as a card with a large preview, the date taken, camera, resolution, video length and size. The suggested keeper is selected; click another card to keep that one instead, then **Merge** or **Skip**. The list on the left shows every set and what you did with it. Keys: 1–9 pick, Enter merge, S skip, B back, V view.
+   - **View** (or click a preview) opens the copy full-window inside CleanSweep. Left and right arrows step through the set's copies, clicking a photo shows it at full size, videos play with sound, and **Keep this** chooses that copy. Photos in any format CleanSweep reads are shown, HEIC included. Videos in MP4, MOV, WebM and MKV play, which covers phone and camera videos; for anything else, **Open with Windows** opens it in your usual app.
    - **Merge identical automatically**: lists every set, then moves all identical copies with one button.
 3. **Dry run** is on every time the app starts: nothing moves, you only see what would happen. Switch it off when you trust the results; a red banner shows while it's off.
 
